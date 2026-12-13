@@ -240,12 +240,13 @@ void main() {
 }
 `;
 
-// Ultra-fast 0.5ms dynamic background composite pass (reads cached static PBR background + applies live parallax, puddle ripples & drifting fog!)
+// Ultra-fast dynamic background composite pass (reads full-res cached static PBR background + live parallax, puddle ripples & drifting fog!)
 const BACK_COMP_FRAG_SRC = `#version 300 es
 precision highp float;
 in vec2 vUv;
 uniform sampler2D uStaticBack;
 uniform sampler2D uPacked;
+uniform sampler2D uBakedNormal;
 uniform vec2 uParallaxOffset;
 uniform float uTime;
 uniform float uRipples;
@@ -268,9 +269,11 @@ void main() {
     depthSamp = rsd.b;
   }
 
-  // Animated water ripple shimmer on wet puddles (road area: vUv.y < 0.50)
+  // Animated water ripple shimmer strictly on horizontal wet road puddles (check N.y > 0.22 so windows never ripple!)
   if (uRipples > 0.01 && vUv.y < 0.50) {
-    float wetMask = smoothstep(0.35, 0.75, rsd.g) * (1.0 - smoothstep(0.15, 0.55, rsd.r)) * smoothstep(0.50, 0.38, vUv.y);
+    float nY = texture(uBakedNormal, imgUv).g * 2.0 - 1.0;
+    float groundMask = smoothstep(0.22, 0.52, nY) * smoothstep(0.50, 0.38, vUv.y);
+    float wetMask = smoothstep(0.35, 0.75, rsd.g) * (1.0 - smoothstep(0.15, 0.55, rsd.r)) * groundMask;
     if (wetMask > 0.01) {
       vec2 rp = imgUv * vec2(45.0, 85.0);
       float w1 = sin(rp.x * 1.3 + uTime * 2.6 + cos(rp.y * 0.9 - uTime * 1.9));
@@ -933,10 +936,10 @@ void main() {
   float vig = 1.0 - dot((uv - 0.5) * 1.15, (uv - 0.5) * 1.15) * 0.26;
   col *= clamp(vig, 0.65, 1.0);
 
+  // Fine per-pixel Film Grain (zero blocky quantization!)
   if (uGrain > 0.002) {
-    vec2 gUv = floor(uv * vec2(1280.0, 720.0));
-    float n = fract(sin(dot(gUv + fract(uTime) * 100.0, vec2(12.9898, 78.233))) * 43758.5453);
-    col += (n - 0.5) * uGrain * 0.22;
+    float n = fract(sin(dot(gl_FragCoord.xy + fract(uTime) * 97.3, vec2(12.9898, 78.233))) * 43758.5453);
+    col += (n - 0.5) * uGrain * 0.18;
   }
 
   col = pow(max(col, vec3(0.0)), vec3(1.0 / 2.2));
@@ -1004,11 +1007,12 @@ gl.uniform1i(B.uOriginal, 2);
 
 // Back dynamic composite uniforms (0.5ms cached background pass)
 const BC = {};
-['uStaticBack', 'uPacked', 'uParallaxOffset', 'uTime', 'uRipples', 'uDriftFog', 'uFogColor', 'uSkyHorizon']
+['uStaticBack', 'uPacked', 'uBakedNormal', 'uParallaxOffset', 'uTime', 'uRipples', 'uDriftFog', 'uFogColor', 'uSkyHorizon']
   .forEach((n) => (BC[n] = gl.getUniformLocation(backCompProg, n)));
 gl.useProgram(backCompProg);
 gl.uniform1i(BC.uStaticBack, 0);
 gl.uniform1i(BC.uPacked, 1);
+gl.uniform1i(BC.uBakedNormal, 2);
 
 // 1x1 black dummy texture (used to skip Bloom+GodRays pass when both are 0)
 const blackTex = gl.createTexture();
@@ -1073,7 +1077,7 @@ gl.uniform1i(P.uBackDepthTex, 2);
 gl.uniform1i(P.uFxTex, 3);
 gl.uniform1i(P.uDofTex, 4);
 
-// Offscreen FBOs (32-bit R11F_G11F_B10F HDR + Static Back Lighting Cache + Separable DoF + Normal/AO Bake)
+// Offscreen FBOs (Full-precision RGBA16F HDR for zero sky banding + Full 2720x1530 Normal/AO Bake + High-res FX & DoF)
 let sceneFbo = null, sceneTex = null, origFbo = null, origTex = null;
 let staticBackFbo = null, staticBackTex = null;
 let fxFbo = null, fxTex = null, dofFbo = null, dofTex = null, dofTmpFbo = null, dofTmpTex = null;
@@ -1081,31 +1085,26 @@ let bakeFbo = null, bakeTex = null;
 let lastBakeKey = '';
 let lastStaticBackKey = '';
 let fboW = 0, fboH = 0;
-const FX_W = 480, FX_H = 270;
-const DOF_W = 640, DOF_H = 360;
-const BAKE_W = 1360, BAKE_H = 765;
+const FX_W = 640, FX_H = 360;
+const DOF_W = 960, DOF_H = 540;
+const BAKE_W = 2720, BAKE_H = 1530;
 
-function makeFbo(w, h, hdr) {
+function makeFbo(w, h, hdr, withMipmap = false) {
   const fbo = gl.createFramebuffer();
   gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
   const tex = gl.createTexture();
   gl.bindTexture(gl.TEXTURE_2D, tex);
   if (hdr && hasFloatExt) {
-    // Prefer 32-bit R11F_G11F_B10F (half the memory bandwidth of RGBA16F, full HDR!)
-    gl.texImage2D(gl.TEXTURE_2D, 0, gl.R11F_G11F_B10F, w, h, 0, gl.RGB, gl.UNSIGNED_INT_10F_11F_11F_REV, null);
-    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0);
-    if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) {
-      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA16F, w, h, 0, gl.RGBA, gl.HALF_FLOAT, null);
-      gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0);
-    }
+    // Full 16-bit half-float HDR: silky smooth dark sky gradients with zero color banding!
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA16F, w, h, 0, gl.RGBA, gl.HALF_FLOAT, null);
   } else {
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, w, h, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
-    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0);
   }
-  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, withMipmap ? gl.LINEAR_MIPMAP_LINEAR : gl.LINEAR);
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+  gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0);
   gl.bindFramebuffer(gl.FRAMEBUFFER, null);
   return { fbo, tex };
 }
@@ -1118,7 +1117,7 @@ function ensureFbos(w, h) {
     dofFbo = df.fbo; dofTex = df.tex;
     const dt = makeFbo(DOF_W, DOF_H, true);
     dofTmpFbo = dt.fbo; dofTmpTex = dt.tex;
-    const bk = makeFbo(BAKE_W, BAKE_H, false);
+    const bk = makeFbo(BAKE_W, BAKE_H, false, true);
     bakeFbo = bk.fbo; bakeTex = bk.tex;
   }
   if (w === fboW && h === fboH && sceneFbo) return;
@@ -1223,7 +1222,7 @@ let sceneRect = { x: 0, y: 0, w: 1, h: 1, dpr: 1 };
 
 function resize() {
   const wrap = document.getElementById('viewport-wrap');
-  const dpr = Math.min(window.devicePixelRatio || 1, 1.5);
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
   const cssW = wrap.clientWidth;
   const cssH = wrap.clientHeight;
 
@@ -1310,6 +1309,9 @@ function ensureBakedBack() {
   gl.uniform1f(B.uSsao, state.fx.ssao ?? 0.35);
   gl.uniform1i(B.uFlipY, state.pbr.flipY ? 1 : 0);
   gl.drawArrays(gl.TRIANGLES, 0, 6);
+  // Generate mipmaps on the 2720x1530 baked Normal+AO texture for smooth anti-aliased sampling!
+  gl.bindTexture(gl.TEXTURE_2D, bakeTex);
+  gl.generateMipmap(gl.TEXTURE_2D);
 }
 
 function uploadSharedSceneUniforms(U, viewModeOverride, t, count, az, el, pOffX, pOffY) {
@@ -1436,6 +1438,7 @@ function drawScenePass(targetFbo, w, h, viewModeOverride, t, parallaxScale = 1) 
     gl.useProgram(backCompProg);
     gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, staticBackTex);
     gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, textures.back.packed);
+    gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_2D, bakeTex);
     gl.uniform2f(BC.uParallaxOffset, pOffX, pOffY);
     gl.uniform1f(BC.uTime, t);
     gl.uniform1f(BC.uRipples, (state.fx.ripples ?? 0.45) * (state.fx.particleType === 'rain' ? 1.5 : 1.0));
@@ -1514,7 +1517,7 @@ function drawPostPass(vx, vy, vw, vh, compareOn) {
   // 1. Fixed-res 640x360 2-Pass Separable DoF Blur (only when DoF > 0)
   const dofStr = state.fx.dofStrength ?? 0;
   if (dofStr > 0.01 && state.viewMode === 0) {
-    const spread = 0.8 + dofStr * 2.2;
+    const spread = (0.8 + dofStr * 2.2) * 1.5;
     gl.useProgram(dofProg);
     gl.viewport(0, 0, DOF_W, DOF_H);
     // Horizontal pass: sceneTex -> dofTmpFbo
