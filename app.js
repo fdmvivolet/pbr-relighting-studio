@@ -796,24 +796,28 @@ void main() {
 }
 `;
 
-// 2-Pass Separable 7-tap Gaussian Blur for 640x360 DoF (smooth bokeh, 1 tap in full-res post!)
-const DOF_FRAG_SRC = `#version 300 es
+// Silky 9-tap Separable Gaussian Blur (used for both 960x540 DoF and 640x360 Bloom/GodRays — zero pixelation!)
+const BLUR_FRAG_SRC = `#version 300 es
 precision highp float;
 in vec2 vUv;
 uniform sampler2D uSrcTex;
 uniform vec2 uDir;
 out vec4 fragColor;
 void main() {
-  vec3 acc = texture(uSrcTex, vUv).rgb * 0.227027;
-  acc += (texture(uSrcTex, clamp(vUv + uDir * 1.3846, 0.001, 0.999)).rgb +
-          texture(uSrcTex, clamp(vUv - uDir * 1.3846, 0.001, 0.999)).rgb) * 0.316216;
-  acc += (texture(uSrcTex, clamp(vUv + uDir * 3.2307, 0.001, 0.999)).rgb +
-          texture(uSrcTex, clamp(vUv - uDir * 3.2307, 0.001, 0.999)).rgb) * 0.070270;
+  vec3 acc = texture(uSrcTex, vUv).rgb * 0.1633;
+  acc += (texture(uSrcTex, clamp(vUv + uDir * 1.45, 0.001, 0.999)).rgb +
+          texture(uSrcTex, clamp(vUv - uDir * 1.45, 0.001, 0.999)).rgb) * 0.2518;
+  acc += (texture(uSrcTex, clamp(vUv + uDir * 3.35, 0.001, 0.999)).rgb +
+          texture(uSrcTex, clamp(vUv - uDir * 3.35, 0.001, 0.999)).rgb) * 0.1188;
+  acc += (texture(uSrcTex, clamp(vUv + uDir * 5.25, 0.001, 0.999)).rgb +
+          texture(uSrcTex, clamp(vUv - uDir * 5.25, 0.001, 0.999)).rgb) * 0.0392;
+  acc += (texture(uSrcTex, clamp(vUv + uDir * 7.15, 0.001, 0.999)).rgb +
+          texture(uSrcTex, clamp(vUv - uDir * 7.15, 0.001, 0.999)).rgb) * 0.0086;
   fragColor = vec4(acc, 1.0);
 }
 `;
 
-// Fixed-res 480x270 Bloom + God Rays pass (100% resolution-independent!)
+// Fixed-res 640x360 Bright-Pass + God Rays extraction (followed by 2-pass 9-tap Gaussian blur for silky smooth glow!)
 const FX_FRAG_SRC = `#version 300 es
 precision highp float;
 in vec2 vUv;
@@ -831,46 +835,38 @@ out vec4 fragColor;
 
 vec3 brightPass(vec3 c, float thr) {
   float b = max(c.r, max(c.g, c.b));
-  return c * smoothstep(thr * 0.7, thr * 1.4, b);
+  return c * smoothstep(thr * 0.65, thr * 1.45, b);
 }
 
 void main() {
   vec3 outCol = vec3(0.0);
 
-  // Soft 2-ring Bloom at 1/4 resolution (resolution-independent UV radius!)
+  // Clean 4-tap box-filtered bright pass (eliminates shimmering/pixelated fireflies before Gaussian blur!)
   if (uBloomStrength > 0.005) {
-    vec3 bloom = vec3(0.0);
-    vec2 refStep = vec2(1.0 / 320.0, 1.0 / 180.0);
-    float radii[2] = float[2](1.6, 4.2);
-    float weights[2] = float[2](0.6, 0.4);
-    for (int r = 0; r < 2; r++) {
-      vec3 ring = vec3(0.0);
-      for (int a = 0; a < 6; a++) {
-        float ang = float(a) * 1.0471975 + float(r) * 0.5236;
-        vec2 off = vec2(cos(ang), sin(ang)) * refStep * radii[r];
-        ring += brightPass(texture(uSceneTex, clamp(vUv + off, 0.001, 0.999)).rgb, uBloomThreshold);
-      }
-      bloom += (ring / 6.0) * weights[r];
-    }
-    outCol += bloom * uBloomStrength;
+    vec2 h = uTexelSize * 0.5;
+    vec3 c0 = brightPass(texture(uSceneTex, clamp(vUv + vec2(-h.x, -h.y), 0.001, 0.999)).rgb, uBloomThreshold);
+    vec3 c1 = brightPass(texture(uSceneTex, clamp(vUv + vec2( h.x, -h.y), 0.001, 0.999)).rgb, uBloomThreshold);
+    vec3 c2 = brightPass(texture(uSceneTex, clamp(vUv + vec2(-h.x,  h.y), 0.001, 0.999)).rgb, uBloomThreshold);
+    vec3 c3 = brightPass(texture(uSceneTex, clamp(vUv + vec2( h.x,  h.y), 0.001, 0.999)).rgb, uBloomThreshold);
+    outCol += ((c0 + c1 + c2 + c3) * 0.25) * uBloomStrength;
   }
 
-  // Volumetric God Rays at 1/4 resolution (10 taps)
+  // Smooth 14-tap Volumetric God Rays (also gets smoothed by the subsequent 2-pass Gaussian blur!)
   if (uGodRays > 0.01) {
     vec2 sunUvGl = vec2(uSunPos.x, 1.0 - uSunPos.y);
-    vec2 delta = (sunUvGl - vUv) / 10.0;
+    vec2 delta = (sunUvGl - vUv) / 14.0;
     vec2 sampleUv = vUv;
     float illum = 0.0;
     float decay = 1.0;
-    for (int s = 0; s < 10; s++) {
+    for (int s = 0; s < 14; s++) {
       sampleUv += delta;
       vec2 dUv = clamp(vec2(sampleUv.x, 1.0 - sampleUv.y), 0.001, 0.999);
       float sky = 1.0 - smoothstep(0.0, 0.07, texture(uBackDepthTex, dUv).b);
       illum += sky * decay;
-      decay *= 0.88;
+      decay *= 0.90;
     }
     float distFade = exp(-length((vUv - sunUvGl) * vec2(1.77, 1.0)) * 1.4);
-    outCol += uSkyHorizon * ((illum * 0.1) * uGodRays * distFade * 1.15);
+    outCol += uSkyHorizon * ((illum / 14.0) * uGodRays * distFade * 1.15);
   }
 
   fragColor = vec4(outCol, 1.0);
@@ -1026,7 +1022,7 @@ const backCompProg = createProgram(POST_VERT_SRC, BACK_COMP_FRAG_SRC);
 const reflProg = createProgram(VERT_SRC, REFL_FRAG_SRC);
 const backProg = createProgram(VERT_SRC, makeSceneFragSrc(false));
 const spriteProg = createProgram(VERT_SRC, makeSceneFragSrc(true));
-const dofProg = createProgram(POST_VERT_SRC, DOF_FRAG_SRC);
+const dofProg = createProgram(POST_VERT_SRC, BLUR_FRAG_SRC);
 const fxProg = createProgram(POST_VERT_SRC, FX_FRAG_SRC);
 const postProg = createProgram(POST_VERT_SRC, POST_FRAG_SRC);
 
@@ -1132,13 +1128,14 @@ gl.uniform1i(P.uDofTex, 4);
 // Offscreen FBOs (Full-precision RGBA16F HDR for zero sky banding + Full 2720x1530 Normal/AO Bake + High-res FX & DoF)
 let sceneFbo = null, sceneTex = null, origFbo = null, origTex = null;
 let staticBackFbo = null, staticBackTex = null;
-let fxFbo = null, fxTex = null, dofFbo = null, dofTex = null, dofTmpFbo = null, dofTmpTex = null;
+let fxFbo = null, fxTex = null, fxTmpFbo = null, fxTmpTex = null;
+let dofFbo = null, dofTex = null, dofTmpFbo = null, dofTmpTex = null;
 let bakeFbo = null, bakeTex = null;
 let lastBakeKey = '';
 let lastStaticBackKey = '';
 let fboW = 0, fboH = 0;
-const FX_W = 512, FX_H = 288;
-const DOF_W = 720, DOF_H = 405;
+const FX_W = 640, FX_H = 360;
+const DOF_W = 960, DOF_H = 540;
 const BAKE_W = 2720, BAKE_H = 1530;
 
 function makeFbo(w, h, hdr, withMipmap = false) {
@@ -1170,6 +1167,8 @@ function ensureFbos(w, h) {
   if (!fxFbo) {
     const fx = makeFbo(FX_W, FX_H, true);
     fxFbo = fx.fbo; fxTex = fx.tex;
+    const fxt = makeFbo(FX_W, FX_H, true);
+    fxTmpFbo = fxt.fbo; fxTmpTex = fxt.tex;
     const df = makeFbo(DOF_W, DOF_H, true);
     dofFbo = df.fbo; dofTex = df.tex;
     const dt = makeFbo(DOF_W, DOF_H, true);
@@ -1628,26 +1627,25 @@ function drawPostPass(vx, vy, vw, vh, compareOn) {
   gl.disable(gl.BLEND);
   gl.bindVertexArray(quadVao);
 
-  // 1. Fixed-res 640x360 2-Pass Separable DoF Blur (only when DoF > 0)
+  // 1. Silky 960x540 2-Pass 9-tap Separable Gaussian DoF (zero pixelation!)
   const dofStr = state.fx.dofStrength ?? 0;
   if (dofStr > 0.01 && state.viewMode === 0) {
-    const spread = (0.8 + dofStr * 2.2) * 1.5;
+    const spread = 0.65 + dofStr * 1.15;
     gl.useProgram(dofProg);
     gl.viewport(0, 0, DOF_W, DOF_H);
-    // Horizontal pass: sceneTex -> dofTmpFbo
     gl.bindFramebuffer(gl.FRAMEBUFFER, dofTmpFbo);
     gl.activeTexture(gl.TEXTURE0);
     gl.bindTexture(gl.TEXTURE_2D, sceneTex);
     gl.uniform2f(D.uDir, spread / DOF_W, 0.0);
     gl.drawArrays(gl.TRIANGLES, 0, 6);
-    // Vertical pass: dofTmpTex -> dofFbo
+
     gl.bindFramebuffer(gl.FRAMEBUFFER, dofFbo);
     gl.bindTexture(gl.TEXTURE_2D, dofTmpTex);
     gl.uniform2f(D.uDir, 0.0, spread / DOF_H);
     gl.drawArrays(gl.TRIANGLES, 0, 6);
   }
 
-  // 2. Fixed-res 480x270 Bloom + God Rays pass (skipped completely if both are off!)
+  // 2. Silky 640x360 Bright-Pass + God Rays -> 2-Pass 9-tap Gaussian Blur (buttery smooth glow!)
   const needFx = (state.post.bloomStrength > 0.005 || (state.fx.godRays ?? 0.30) > 0.01) && state.viewMode === 0;
   if (needFx) {
     gl.bindFramebuffer(gl.FRAMEBUFFER, fxFbo);
@@ -1663,6 +1661,19 @@ function drawPostPass(vx, vy, vw, vh, compareOn) {
     gl.uniform1f(F.uGodRays, state.fx.godRays ?? 0.30);
     gl.uniform2f(F.uSunPos, state.sky.sunX, state.sky.sunY);
     gl.uniform3fv(F.uSkyHorizon, hexToLinear(state.sky.horizon));
+    gl.drawArrays(gl.TRIANGLES, 0, 6);
+
+    // 2-pass 9-tap Gaussian blur on Bloom + God Rays (fxFbo -> fxTmpFbo -> fxFbo)
+    gl.useProgram(dofProg);
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, fxTmpFbo);
+    gl.bindTexture(gl.TEXTURE_2D, fxTex);
+    gl.uniform2f(D.uDir, 1.65 / FX_W, 0.0);
+    gl.drawArrays(gl.TRIANGLES, 0, 6);
+
+    gl.bindFramebuffer(gl.FRAMEBUFFER, fxFbo);
+    gl.bindTexture(gl.TEXTURE_2D, fxTmpTex);
+    gl.uniform2f(D.uDir, 0.0, 1.65 / FX_H);
     gl.drawArrays(gl.TRIANGLES, 0, 6);
   }
 
@@ -1793,24 +1804,8 @@ function lerpHex(a, b, f) {
   return '#' + ((1 << 24) | (r << 16) | (g << 8) | bl).toString(16).slice(1);
 }
 
-let _fpsFrames = 0;
-let _fpsLastTime = performance.now();
-const _fpsEl = document.getElementById('fps-counter');
-
 function render(timeMs) {
   const t = timeMs * 0.001;
-
-  _fpsFrames++;
-  const fpsElapsed = timeMs - _fpsLastTime;
-  if (fpsElapsed >= 350 && _fpsEl) {
-    const fps = Math.round((_fpsFrames * 1000) / fpsElapsed);
-    const ms = (fpsElapsed / _fpsFrames).toFixed(1);
-    _fpsEl.textContent = `${fps} FPS • ${ms}ms`;
-    _fpsEl.classList.toggle('mid', fps >= 30 && fps < 55);
-    _fpsEl.classList.toggle('low', fps < 30);
-    _fpsFrames = 0;
-    _fpsLastTime = timeMs;
-  }
 
   // Auto-camera breathing
   if (state.fx.autoCam) {
