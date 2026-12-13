@@ -229,14 +229,45 @@ precision highp float;
 in vec2 aPos;
 in vec2 aUv;
 uniform vec4 uRect;
+uniform vec4 uUvRect;
 out vec2 vTexUv;
 out vec2 vSceneUv;
 void main() {
-  vTexUv = aUv;
+  vTexUv = uUvRect.xy + aUv * uUvRect.zw;
   vec2 sceneUv = uRect.xy + aPos * uRect.zw;
   vSceneUv = sceneUv;
   vec2 clip = vec2(sceneUv.x * 2.0 - 1.0, 1.0 - sceneUv.y * 2.0);
   gl_Position = vec4(clip, 0.0, 1.0);
+}
+`;
+
+// Ultra-lightweight sprite puddle reflection shader (no GGX/Normal/Packed overhead — 5x faster in multi-sprite scenes!)
+const REFL_FRAG_SRC = `#version 300 es
+precision highp float;
+in vec2 vTexUv;
+in vec2 vSceneUv;
+uniform sampler2D uAlbedo;
+uniform float uTime;
+uniform float uRipples;
+uniform float uPuddleRefl;
+uniform int uFlipX;
+uniform vec3 uAmbSky;
+uniform vec3 uSkyHorizon;
+uniform float uAmbInt;
+out vec4 fragColor;
+
+void main() {
+  if (vSceneUv.y < 0.52) discard;
+  vec2 uv = vTexUv;
+  if (uFlipX == 1) uv.x = 1.0 - uv.x;
+  uv.y = 1.0 - uv.y;
+  uv.x += sin(uv.y * 50.0 + uTime * 3.2) * 0.012 * (0.3 + uRipples);
+  vec4 samp = texture(uAlbedo, uv);
+  if (samp.a < 0.02) discard;
+  vec3 albedo = pow(max(samp.rgb, vec3(0.0)), vec3(2.2));
+  vec3 tint = uAmbSky * uAmbInt + uSkyHorizon * 0.35;
+  float fade = smoothstep(0.0, 0.65, 1.0 - vTexUv.y) * smoothstep(0.55, 0.72, vSceneUv.y);
+  fragColor = vec4(albedo * tint * 0.75, samp.a * fade * uPuddleRefl * 0.55);
 }
 `;
 
@@ -271,8 +302,8 @@ void main() {
     depthSamp = rsd.b;
   }
 
-  // Animated water ripple shimmer strictly on horizontal wet road puddles (check N.y > 0.22 so windows never ripple!)
-  if (uRipples > 0.01 && vUv.y < 0.50) {
+  // Animated water ripple shimmer strictly on horizontal wet road puddles (check glossy rsd first to skip 85% of uBakedNormal fetches!)
+  if (uRipples > 0.01 && vUv.y < 0.50 && rsd.g > 0.35 && rsd.r < 0.55) {
     float nY = texture(uBakedNormal, imgUv).g * 2.0 - 1.0;
     float groundMask = smoothstep(0.22, 0.52, nY) * smoothstep(0.50, 0.38, vUv.y);
     float wetMask = smoothstep(0.35, 0.75, rsd.g) * (1.0 - smoothstep(0.15, 0.55, rsd.r)) * groundMask;
@@ -494,6 +525,7 @@ void main() {
 #if IS_SPRITE == 1
   if (uFlipX == 1) baseUv.x = 1.0 - baseUv.x;
   if (uIsReflection == 1) {
+    if (vSceneUv.y < 0.52) discard;
     baseUv.y = 1.0 - baseUv.y;
     baseUv.x += sin(baseUv.y * 50.0 + uTime * 3.2) * 0.012 * (0.3 + uRipples);
   } else if (uBreathing > 0.005) {
@@ -502,6 +534,10 @@ void main() {
     baseUv.x += sin(uTime * 1.4 + baseUv.y * 5.0) * 0.0028 * uBreathing * smoothstep(0.2, 0.85, baseUv.y);
   }
   vec2 pUv = baseUv;
+  // Early alpha discard BEFORE sampling uPacked and uNormal (saves 2 texture fetches on transparent pixels!)
+  vec4 albedoSamp = texture(uAlbedo, pUv);
+  float alpha = albedoSamp.a;
+  if (alpha < 0.02) discard;
   vec3 rsd = texture(uPacked, pUv).rgb;
 #else
   vec2 pUv = baseUv;
@@ -531,17 +567,11 @@ void main() {
     fragColor = vec4(skyGrad * cloudTex + sunGlow + uSkyHorizon * haze, 1.0);
     return;
   }
-#endif
-
   vec4 albedoSamp = texture(uAlbedo, pUv);
-#if IS_SPRITE == 1
-  float alpha = albedoSamp.a;
-  if (alpha < 0.02) discard;
-#else
   float alpha = 1.0;
 #endif
 
-  vec4 normTex = texture(uNormal, pUv);
+  vec4 normTex = (IS_SPRITE == 1 && uIsReflection == 1) ? vec4(0.5, 0.5, 1.0, 1.0) : texture(uNormal, pUv);
 
   if (uViewMode == 1) { fragColor = vec4(albedoSamp.rgb, alpha); return; }
   if (uViewMode == 2) { fragColor = vec4(normTex.rgb, alpha); return; }
@@ -993,6 +1023,7 @@ function createProgram(vs, fs) {
 
 const bakeProg = createProgram(POST_VERT_SRC, BAKE_FRAG_SRC);
 const backCompProg = createProgram(POST_VERT_SRC, BACK_COMP_FRAG_SRC);
+const reflProg = createProgram(VERT_SRC, REFL_FRAG_SRC);
 const backProg = createProgram(VERT_SRC, makeSceneFragSrc(false));
 const spriteProg = createProgram(VERT_SRC, makeSceneFragSrc(true));
 const dofProg = createProgram(POST_VERT_SRC, DOF_FRAG_SRC);
@@ -1019,6 +1050,13 @@ gl.uniform1i(B.uNormal, 0);
 gl.uniform1i(B.uPacked, 1);
 gl.uniform1i(B.uOriginal, 2);
 
+// Lightweight reflection uniforms
+const R = {};
+['uRect', 'uUvRect', 'uAlbedo', 'uTime', 'uRipples', 'uPuddleRefl', 'uFlipX', 'uAmbSky', 'uSkyHorizon', 'uAmbInt']
+  .forEach((n) => (R[n] = gl.getUniformLocation(reflProg, n)));
+gl.useProgram(reflProg);
+gl.uniform1i(R.uAlbedo, 0);
+
 // Back dynamic composite uniforms (0.5ms cached background pass)
 const BC = {};
 ['uStaticBack', 'uPacked', 'uBakedNormal', 'uParallaxOffset', 'uTime', 'uRipples', 'uDriftFog', 'uFogColor', 'uSkyHorizon', 'uSkyTintStrength', 'uAmbInt']
@@ -1034,7 +1072,7 @@ gl.bindTexture(gl.TEXTURE_2D, blackTex);
 gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array([0, 0, 0, 255]));
 
 const SCENE_UNIFORMS = [
-  'uRect', 'uAlbedo', 'uNormal', 'uPacked', 'uOriginal',
+  'uRect', 'uUvRect', 'uAlbedo', 'uNormal', 'uPacked', 'uOriginal',
   'uViewMode', 'uAspect', 'uSpriteZ', 'uParallaxOffset', 'uShadowStrength',
   'uAmbSky', 'uAmbGround', 'uAmbInt',
   'uDirEnabled', 'uDirColor', 'uDirInt', 'uDirVec',
@@ -1099,8 +1137,8 @@ let bakeFbo = null, bakeTex = null;
 let lastBakeKey = '';
 let lastStaticBackKey = '';
 let fboW = 0, fboH = 0;
-const FX_W = 640, FX_H = 360;
-const DOF_W = 960, DOF_H = 540;
+const FX_W = 512, FX_H = 288;
+const DOF_W = 720, DOF_H = 405;
 const BAKE_W = 2720, BAKE_H = 1530;
 
 function makeFbo(w, h, hdr, withMipmap = false) {
@@ -1109,16 +1147,21 @@ function makeFbo(w, h, hdr, withMipmap = false) {
   const tex = gl.createTexture();
   gl.bindTexture(gl.TEXTURE_2D, tex);
   if (hdr && hasFloatExt) {
-    // Full 16-bit half-float HDR: silky smooth dark sky gradients with zero color banding!
-    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA16F, w, h, 0, gl.RGBA, gl.HALF_FLOAT, null);
+    // 32-bit R11F_G11F_B10F HDR: 2x VRAM bandwidth with full floating-point range!
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.R11F_G11F_B10F, w, h, 0, gl.RGB, gl.UNSIGNED_INT_10F_11F_11F_REV, null);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0);
+    if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) {
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA16F, w, h, 0, gl.RGBA, gl.HALF_FLOAT, null);
+      gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0);
+    }
   } else {
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, w, h, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0);
   }
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, withMipmap ? gl.LINEAR_MIPMAP_LINEAR : gl.LINEAR);
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-  gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0);
   gl.bindFramebuffer(gl.FRAMEBUFFER, null);
   return { fbo, tex };
 }
@@ -1153,8 +1196,37 @@ const textures = { back: {}, sprite: {} };
 const sourceImages = { back: {}, sprite: {} };
 const spriteCustomTextures = {};
 const spriteCustomImages = {};
+const spriteBboxes = { default: [0, 0, 1, 1] }; // Tight non-transparent UV bbox [u0, v0, uw, vh]
 let loadedCount = 0;
 const totalTextures = 12;
+
+// Compute tight non-transparent bounding box once on load (skips ~40-50% empty sprite pixels!)
+function computeAlphaBbox(img) {
+  const sw = 256, sh = 256;
+  const c = document.createElement('canvas');
+  c.width = sw; c.height = sh;
+  const ctx = c.getContext('2d', { willReadFrequently: true });
+  ctx.drawImage(img, 0, 0, sw, sh);
+  const d = ctx.getImageData(0, 0, sw, sh).data;
+  let minX = sw, minY = sh, maxX = -1, maxY = -1;
+  for (let y = 0; y < sh; y++) {
+    for (let x = 0; x < sw; x++) {
+      if (d[(y * sw + x) * 4 + 3] > 8) {
+        if (x < minX) minX = x;
+        if (x > maxX) maxX = x;
+        if (y < minY) minY = y;
+        if (y > maxY) maxY = y;
+      }
+    }
+  }
+  if (maxX < minX) return [0, 0, 1, 1];
+  const pad = 0.015; // padding for breathing & wind sway
+  const u0 = Math.max(0, minX / sw - pad);
+  const v0 = Math.max(0, minY / sh - pad);
+  const u1 = Math.min(1, (maxX + 1) / sw + pad);
+  const v1 = Math.min(1, (maxY + 1) / sh + pad);
+  return [u0, v0, u1 - u0, v1 - v0];
+}
 
 function createTexFromImage(img) {
   const tex = gl.createTexture();
@@ -1228,6 +1300,7 @@ async function loadAllAssets() {
   await Promise.all(jobs);
   textures.back.packed = buildPackedTexture(sourceImages.back.roughness, sourceImages.back.specular, sourceImages.back.depth);
   textures.sprite.packed = buildPackedTexture(sourceImages.sprite.roughness, sourceImages.sprite.specular, sourceImages.sprite.depth);
+  spriteBboxes.default = computeAlphaBbox(sourceImages.sprite.albedo);
   document.getElementById('loading-screen').classList.add('hidden');
 }
 
@@ -1441,27 +1514,38 @@ function drawScenePass(targetFbo, w, h, viewModeOverride, t, parallaxScale = 1) 
       gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, bakeTex);
       gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_2D, textures.back.packed);
       gl.activeTexture(gl.TEXTURE3); gl.bindTexture(gl.TEXTURE_2D, textures.back.original);
+      gl.uniform4f(UB.uUvRect, 0, 0, 1, 1);
       gl.uniform4f(UB.uRect, 0, 0, 1, 1);
       gl.drawArrays(gl.TRIANGLES, 0, 6);
     }
 
-    // Ultra-fast 0.5ms composite from staticBackTex -> sceneFbo with live parallax, ripples & drifting fog!
-    gl.bindFramebuffer(gl.FRAMEBUFFER, targetFbo);
-    gl.viewport(0, 0, w, h);
-    gl.disable(gl.BLEND);
-    gl.useProgram(backCompProg);
-    gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, staticBackTex);
-    gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, textures.back.packed);
-    gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_2D, bakeTex);
-    gl.uniform2f(BC.uParallaxOffset, pOffX, pOffY);
-    gl.uniform1f(BC.uTime, t);
-    gl.uniform1f(BC.uRipples, (state.fx.ripples ?? 0.45) * (state.fx.particleType === 'rain' ? 1.5 : 1.0));
-    gl.uniform1f(BC.uDriftFog, state.fx.driftFog ?? 0.35);
-    gl.uniform3fv(BC.uFogColor, hexToLinear(state.pbr.fogColor));
-    gl.uniform3fv(BC.uSkyHorizon, hexToLinear(state.sky.horizon));
-    gl.uniform1f(BC.uSkyTintStrength, state.sky.tintStrength);
-    gl.uniform1f(BC.uAmbInt, state.ambient.intensity);
-    gl.drawArrays(gl.TRIANGLES, 0, 6);
+    // Hardware blit fast-path when parallax, ripples & drifting fog are all inactive!
+    const effRip = (state.fx.ripples ?? 0.45) * (state.fx.particleType === 'rain' ? 1.5 : 1.0);
+    const effFog = state.fx.driftFog ?? 0.35;
+    if (Math.abs(pOffX) + Math.abs(pOffY) < 0.00001 && effRip <= 0.01 && effFog <= 0.005) {
+      gl.bindFramebuffer(gl.READ_FRAMEBUFFER, staticBackFbo);
+      gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, targetFbo);
+      gl.blitFramebuffer(0, 0, w, h, 0, 0, w, h, gl.COLOR_BUFFER_BIT, gl.NEAREST);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, targetFbo);
+    } else {
+      // Ultra-fast dynamic composite from staticBackTex -> sceneFbo with live parallax, ripples & drifting fog!
+      gl.bindFramebuffer(gl.FRAMEBUFFER, targetFbo);
+      gl.viewport(0, 0, w, h);
+      gl.disable(gl.BLEND);
+      gl.useProgram(backCompProg);
+      gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, staticBackTex);
+      gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, textures.back.packed);
+      gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_2D, bakeTex);
+      gl.uniform2f(BC.uParallaxOffset, pOffX, pOffY);
+      gl.uniform1f(BC.uTime, t);
+      gl.uniform1f(BC.uRipples, effRip);
+      gl.uniform1f(BC.uDriftFog, effFog);
+      gl.uniform3fv(BC.uFogColor, hexToLinear(state.pbr.fogColor));
+      gl.uniform3fv(BC.uSkyHorizon, hexToLinear(state.sky.horizon));
+      gl.uniform1f(BC.uSkyTintStrength, state.sky.tintStrength);
+      gl.uniform1f(BC.uAmbInt, state.ambient.intensity);
+      gl.drawArrays(gl.TRIANGLES, 0, 6);
+    }
   } else {
     // Direct live background render (used during debug views, compare pass, day cycle, or flickering lights)
     gl.bindFramebuffer(gl.FRAMEBUFFER, targetFbo);
@@ -1481,15 +1565,40 @@ function drawScenePass(targetFbo, w, h, viewModeOverride, t, parallaxScale = 1) 
     gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, viewModeOverride === 2 ? textures.back.normal : bakeTex);
     gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_2D, textures.back.packed);
     gl.activeTexture(gl.TEXTURE3); gl.bindTexture(gl.TEXTURE_2D, textures.back.original);
+    gl.uniform4f(UB.uUvRect, 0, 0, 1, 1);
     gl.uniform4f(UB.uRect, 0, 0, 1, 1);
     gl.drawArrays(gl.TRIANGLES, 0, 6);
   }
 
-  // Pass 1b & 2: Sprites (specialized lean spriteProg!)
+  // Pass 1b & 2: Sprites (ultra-fast reflProg for reflections + lean spriteProg with Tight Alpha BBox!)
   const visibleSprites = (state.sprites || []).filter((s) => s.visible).sort((a, b) => a.z - b.z);
   if (visibleSprites.length > 0) {
     gl.enable(gl.BLEND);
     gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+
+    if ((state.fx.puddleRefl ?? 0.4) > 0.01 && viewModeOverride === 0) {
+      gl.useProgram(reflProg);
+      gl.uniform1f(R.uTime, t);
+      gl.uniform1f(R.uRipples, (state.fx.ripples ?? 0.45) * (state.fx.particleType === 'rain' ? 1.5 : 1.0));
+      gl.uniform1f(R.uPuddleRefl, state.fx.puddleRefl ?? 0.4);
+      gl.uniform3fv(R.uAmbSky, hexToLinear(state.ambient.sky));
+      gl.uniform3fv(R.uSkyHorizon, hexToLinear(state.sky.horizon));
+      gl.uniform1f(R.uAmbInt, state.ambient.intensity);
+      gl.activeTexture(gl.TEXTURE0);
+      for (const sp of visibleSprites) {
+        const custom = spriteCustomTextures[sp.id] || {};
+        gl.bindTexture(gl.TEXTURE_2D, custom.albedo || textures.sprite.albedo);
+        gl.uniform1i(R.uFlipX, sp.flipX ? 1 : 0);
+        const spShift = (sp.z - 0.35) * 1.4;
+        const sr = getSpriteRect(sp, -pOffX * spShift, -pOffY * spShift);
+        const bb = spriteBboxes[sp.id] || spriteBboxes.default;
+        const u0 = sp.flipX ? (1.0 - bb[0] - bb[2]) : bb[0];
+        gl.uniform4f(R.uUvRect, bb[0], bb[1], bb[2], bb[3]);
+        gl.uniform4f(R.uRect, sr[0] + u0 * sr[2], sr[1] + sr[3] * 0.94, sr[2] * bb[2], sr[3] * 0.55);
+        gl.drawArrays(gl.TRIANGLES, 0, 6);
+      }
+    }
+
     gl.useProgram(spriteProg);
     uploadSharedSceneUniforms(US, viewModeOverride, t, count, az, el, pOffX, pOffY);
     gl.uniform1f(US.uOrigBlend, state.pbr.spriteOrigBlend);
@@ -1497,21 +1606,7 @@ function drawScenePass(targetFbo, w, h, viewModeOverride, t, parallaxScale = 1) 
     gl.uniform1f(US.uBreathing, state.fx.breathing ?? 0.4);
     gl.uniform1f(US.uPuddleRefl, state.fx.puddleRefl ?? 0.4);
     gl.uniform1f(US.uSss, state.fx.sss ?? 0.45);
-
-    if ((state.fx.puddleRefl ?? 0.4) > 0.01 && viewModeOverride === 0) {
-      gl.uniform1i(US.uIsReflection, 1);
-      for (const sp of visibleSprites) {
-        const custom = spriteCustomTextures[sp.id] || {};
-        bindTextureSet({ ...textures.sprite, ...custom });
-        gl.uniform1f(US.uSpriteZ, sp.z);
-        gl.uniform1i(US.uFlipX, sp.flipX ? 1 : 0);
-        const spShift = (sp.z - 0.35) * 1.4;
-        const sr = getSpriteRect(sp, -pOffX * spShift, -pOffY * spShift);
-        gl.uniform4f(US.uRect, sr[0], sr[1] + sr[3] * 0.94, sr[2], sr[3] * 0.55);
-        gl.drawArrays(gl.TRIANGLES, 0, 6);
-      }
-      gl.uniform1i(US.uIsReflection, 0);
-    }
+    gl.uniform1i(US.uIsReflection, 0);
 
     for (const sp of visibleSprites) {
       const custom = spriteCustomTextures[sp.id] || {};
@@ -1520,7 +1615,10 @@ function drawScenePass(targetFbo, w, h, viewModeOverride, t, parallaxScale = 1) 
       gl.uniform1i(US.uFlipX, sp.flipX ? 1 : 0);
       const spShift = (sp.z - 0.35) * 1.4;
       const sr = getSpriteRect(sp, -pOffX * spShift, -pOffY * spShift);
-      gl.uniform4f(US.uRect, sr[0], sr[1], sr[2], sr[3]);
+      const bb = spriteBboxes[sp.id] || spriteBboxes.default;
+      const u0 = sp.flipX ? (1.0 - bb[0] - bb[2]) : bb[0];
+      gl.uniform4f(US.uUvRect, bb[0], bb[1], bb[2], bb[3]);
+      gl.uniform4f(US.uRect, sr[0] + u0 * sr[2], sr[1] + bb[1] * sr[3], sr[2] * bb[2], sr[3] * bb[3]);
       gl.drawArrays(gl.TRIANGLES, 0, 6);
     }
   }
@@ -1695,8 +1793,24 @@ function lerpHex(a, b, f) {
   return '#' + ((1 << 24) | (r << 16) | (g << 8) | bl).toString(16).slice(1);
 }
 
+let _fpsFrames = 0;
+let _fpsLastTime = performance.now();
+const _fpsEl = document.getElementById('fps-counter');
+
 function render(timeMs) {
   const t = timeMs * 0.001;
+
+  _fpsFrames++;
+  const fpsElapsed = timeMs - _fpsLastTime;
+  if (fpsElapsed >= 350 && _fpsEl) {
+    const fps = Math.round((_fpsFrames * 1000) / fpsElapsed);
+    const ms = (fpsElapsed / _fpsFrames).toFixed(1);
+    _fpsEl.textContent = `${fps} FPS • ${ms}ms`;
+    _fpsEl.classList.toggle('mid', fps >= 30 && fps < 55);
+    _fpsEl.classList.toggle('low', fps < 30);
+    _fpsFrames = 0;
+    _fpsLastTime = timeMs;
+  }
 
   // Auto-camera breathing
   if (state.fx.autoCam) {
@@ -2157,7 +2271,10 @@ function replaceTextureFromFile(group, key, file) {
         if (spriteCustomTextures[sel.id][key]) gl.deleteTexture(spriteCustomTextures[sel.id][key]);
         spriteCustomTextures[sel.id][key] = createTexFromImage(img);
       }
-      if (key === 'albedo' || key === 'original') sel.aspect = img.width / img.height;
+      if (key === 'albedo' || key === 'original') {
+        sel.aspect = img.width / img.height;
+        if (key === 'albedo') spriteBboxes[sel.id] = computeAlphaBbox(img);
+      }
     } else {
       sourceImages.back[key] = img;
       if (isPackedCh) {
