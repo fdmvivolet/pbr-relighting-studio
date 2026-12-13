@@ -1,0 +1,594 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>2.5D PBR Relighting Studio Pro</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <div id="app">
+    <main id="viewport-wrap">
+      <canvas id="gl-canvas"></canvas>
+      <canvas id="overlay-canvas"></canvas>
+
+      <div id="hud-top">
+        <div class="hud-pill">
+          <span class="dot"></span>
+          <span>2.5D PBR Studio Pro</span>
+        </div>
+        <div class="hud-actions">
+          <button id="btn-screen-1x" class="btn primary" title="Мгновенный скрин 1:1 ровно как на экране (без перерендера)">📸 Скрин 1:1</button>
+          <button id="btn-export-png" class="btn" title="Перерендер чистого кадра 2720×1530 в PNG">📷 PNG 2.7K</button>
+          <button id="btn-record-webm" class="btn" title="Записать видео WebM">🔴 Видео</button>
+          <button id="btn-compare" class="btn" title="Сравнить голый оригинал и PBR-сцену">До / После</button>
+          <button id="btn-add-light" class="btn">+ Свет</button>
+          <button id="btn-toggle-gizmos" class="btn" title="Показать/скрыть маркеры света и солнца">Маркеры: ВЫКЛ</button>
+          <button id="btn-toggle-sprite-drag" class="btn" title="Перетаскивать активный спрайт на сцене">Двигать спрайт</button>
+          <button id="btn-assets-modal" class="btn" title="Загрузить свои текстуры">Ассеты</button>
+        </div>
+      </div>
+
+      <div id="hud-bottom">
+        <div class="hint">
+          <b>ЛКМ</b> по маркеру — двигать свет/солнце • <b>Колесо</b> — Z (глубина) • <b>ПКМ</b> — добавить свет • <b>Drag &amp; Drop</b> файлов для замены текстур
+        </div>
+        <div id="debug-bar">
+          <button class="chip active" data-view="0">Финал</button>
+          <button class="chip" data-view="1">Albedo</button>
+          <button class="chip" data-view="2">Normal</button>
+          <button class="chip" data-view="3">Roughness</button>
+          <button class="chip" data-view="4">Specular</button>
+          <button class="chip" data-view="5">Depth</button>
+          <button class="chip" data-view="6">Оригинал</button>
+        </div>
+      </div>
+
+      <div id="drop-overlay" class="hidden">
+        <div class="drop-box">
+          <h2>Отпустите файлы текстур</h2>
+          <p>Автоопределение по имени (albedo, normal, rough, spec, depth, original)</p>
+        </div>
+      </div>
+
+      <div id="loading-screen">
+        <div class="spinner"></div>
+        <p id="loading-text">Загрузка PBR-карт (12 текстур)...</p>
+      </div>
+    </main>
+
+    <aside id="sidebar">
+      <div class="sidebar-header">
+        <div class="header-top">
+          <h2>Освещение и сцена</h2>
+          <div class="preset-io">
+            <button id="btn-save-json" class="btn small" title="Скачать пресет в JSON">Экспорт</button>
+            <button id="btn-load-json" class="btn small" title="Загрузить пресет из JSON">Импорт</button>
+            <button id="btn-reset-all" class="btn small danger" title="Сбросить все настройки">Сброс</button>
+            <input type="file" id="file-load-json" accept=".json" class="hidden" />
+          </div>
+        </div>
+        <div class="preset-grid">
+          <button class="preset-btn active-preset" data-preset="crimson">Малиновый</button>
+          <button class="preset-btn" data-preset="sunset">Золотой</button>
+          <button class="preset-btn" data-preset="night">Ночь</button>
+          <button class="preset-btn" data-preset="neon">Неон</button>
+          <button class="preset-btn" data-preset="overcast">Пасмурно</button>
+          <button class="preset-btn" data-preset="studio">Студия</button>
+        </div>
+      </div>
+
+      <div class="sidebar-scroll">
+        <!-- Sky & Sun -->
+        <section class="panel">
+          <h3>Небо и Солнце</h3>
+          <div class="slider-row">
+            <div class="slider-head">
+              <label>Тонировка неба</label>
+              <span id="val-sky-tint">0.96</span>
+            </div>
+            <input type="range" id="sky-tint" min="0" max="1" step="0.02" value="0.96" />
+          </div>
+          <div class="color-trio">
+            <div class="color-mini"><label>Зенит</label><input type="color" id="sky-top" value="#1a0c2b" /></div>
+            <div class="color-mini"><label>Середина</label><input type="color" id="sky-mid" value="#b0245e" /></div>
+            <div class="color-mini"><label>Горизонт</label><input type="color" id="sky-hor" value="#ffbe9e" /></div>
+          </div>
+          <div class="slider-row">
+            <div class="slider-head">
+              <label>Позиция солнца X</label>
+              <span id="val-sun-x">0.46</span>
+            </div>
+            <input type="range" id="sun-x" min="0.05" max="0.95" step="0.01" value="0.46" />
+          </div>
+          <div class="slider-row">
+            <div class="slider-head">
+              <label>Позиция солнца Y</label>
+              <span id="val-sun-y">0.54</span>
+            </div>
+            <input type="range" id="sun-y" min="0.05" max="0.85" step="0.01" value="0.54" />
+          </div>
+        </section>
+
+        <!-- Global Lighting -->
+        <section class="panel">
+          <h3>Глобальное освещение</h3>
+          <div class="control-row">
+            <label>Небо (Ambient Top)</label>
+            <input type="color" id="amb-sky" value="#2a2852" />
+          </div>
+          <div class="control-row">
+            <label>Земля (Ambient Bottom)</label>
+            <input type="color" id="amb-ground" value="#0d091a" />
+          </div>
+          <div class="slider-row">
+            <div class="slider-head">
+              <label>Сила Ambient</label>
+              <span id="val-amb-int">0.25</span>
+            </div>
+            <input type="range" id="amb-int" min="0" max="2" step="0.01" value="0.25" />
+          </div>
+          <hr />
+          <div class="control-row">
+            <label>Направленный свет (Солнце)</label>
+            <input type="checkbox" id="dir-enabled" />
+          </div>
+          <div class="control-row">
+            <label>Цвет</label>
+            <input type="color" id="dir-color" value="#ff6b8b" />
+          </div>
+          <div class="slider-row">
+            <div class="slider-head">
+              <label>Яркость</label>
+              <span id="val-dir-int">0.15</span>
+            </div>
+            <input type="range" id="dir-int" min="0" max="4" step="0.05" value="0.15" />
+          </div>
+          <div class="slider-row">
+            <div class="slider-head">
+              <label>Азимут (угол X)</label>
+              <span id="val-dir-az">-68°</span>
+            </div>
+            <input type="range" id="dir-az" min="-180" max="180" step="1" value="-68" />
+          </div>
+          <div class="slider-row">
+            <div class="slider-head">
+              <label>Высота (угол Y)</label>
+              <span id="val-dir-el">8°</span>
+            </div>
+            <input type="range" id="dir-el" min="-10" max="90" step="1" value="8" />
+          </div>
+        </section>
+
+        <!-- Local Lights -->
+        <section class="panel">
+          <div class="panel-head">
+            <h3>Локальные источники (<span id="light-count">0</span>/8)</h3>
+            <button id="btn-add-light-side" class="btn small primary">+</button>
+          </div>
+          <div id="lights-list"></div>
+          <div id="selected-light-controls" class="hidden">
+            <div class="sub-head">
+              <span id="sel-light-title">Источник #1</span>
+              <div class="sub-actions">
+                <button id="btn-dup-light" class="btn small">Копия</button>
+                <button id="btn-del-light" class="btn small danger">Удалить</button>
+              </div>
+            </div>
+            <div class="control-row">
+              <label>Включён</label>
+              <input type="checkbox" id="l-enabled" checked />
+            </div>
+            <div class="control-row">
+              <label>Тип света</label>
+              <select id="l-type">
+                <option value="point">Точечный (Point)</option>
+                <option value="spot">Прожектор (Spot)</option>
+              </select>
+            </div>
+            <div class="control-row">
+              <label>Цвет</label>
+              <input type="color" id="l-color" value="#ff7088" />
+            </div>
+            <div class="slider-row">
+              <div class="slider-head">
+                <label>Яркость</label>
+                <span id="val-l-int">6.20</span>
+              </div>
+              <input type="range" id="l-int" min="0" max="12" step="0.05" value="6.2" />
+            </div>
+            <div class="slider-row">
+              <div class="slider-head">
+                <label>Радиус</label>
+                <span id="val-l-rad">0.78</span>
+              </div>
+              <input type="range" id="l-rad" min="0.08" max="2.0" step="0.01" value="0.78" />
+            </div>
+            <div class="slider-row">
+              <div class="slider-head">
+                <label>Глубина (Z)</label>
+                <span id="val-l-z">0.14</span>
+              </div>
+              <input type="range" id="l-z" min="0.02" max="1.5" step="0.01" value="0.14" />
+            </div>
+            <div id="spot-controls" class="hidden">
+              <div class="slider-row">
+                <div class="slider-head">
+                  <label>Направление конуса</label>
+                  <span id="val-l-angle">90°</span>
+                </div>
+                <input type="range" id="l-angle" min="-180" max="180" step="1" value="90" />
+              </div>
+              <div class="slider-row">
+                <div class="slider-head">
+                  <label>Ширина конуса</label>
+                  <span id="val-l-cone">45°</span>
+                </div>
+                <input type="range" id="l-cone" min="10" max="120" step="1" value="45" />
+              </div>
+            </div>
+            <div class="slider-row">
+              <div class="slider-head">
+                <label>Мерцание</label>
+                <span id="val-l-flicker">0.00</span>
+              </div>
+              <input type="range" id="l-flicker" min="0" max="1" step="0.02" value="0" />
+            </div>
+          </div>
+        </section>
+
+        <!-- Post-Processing & Color Grading -->
+        <section class="panel">
+          <h3>Bloom и Цветокоррекция</h3>
+          <div class="slider-row">
+            <div class="slider-head">
+              <label>Сила Bloom (Свечение)</label>
+              <span id="val-bloom-str">0.38</span>
+            </div>
+            <input type="range" id="bloom-str" min="0" max="1.5" step="0.02" value="0.38" />
+          </div>
+          <div class="slider-row">
+            <div class="slider-head">
+              <label>Порог Bloom</label>
+              <span id="val-bloom-thr">0.65</span>
+            </div>
+            <input type="range" id="bloom-thr" min="0.1" max="1.5" step="0.02" value="0.65" />
+          </div>
+          <div class="control-row">
+            <label>Тонировка теней (Lift)</label>
+            <input type="color" id="grade-shadow" value="#1e1530" />
+          </div>
+          <div class="control-row">
+            <label>Тонировка светов (Gain)</label>
+            <input type="color" id="grade-highlight" value="#ffe8f0" />
+          </div>
+          <div class="slider-row">
+            <div class="slider-head">
+              <label>Сила Color Grading</label>
+              <span id="val-grade-str">0.25</span>
+            </div>
+            <input type="range" id="grade-str" min="0" max="1" step="0.02" value="0.25" />
+          </div>
+          <div class="slider-row">
+            <div class="slider-head">
+              <label>Насыщенность</label>
+              <span id="val-saturation">1.05</span>
+            </div>
+            <input type="range" id="saturation" min="0" max="2" step="0.02" value="1.05" />
+          </div>
+          <div class="slider-row">
+            <div class="slider-head">
+              <label>Плёночное зерно (Grain)</label>
+              <span id="val-grain">0.08</span>
+            </div>
+            <input type="range" id="grain" min="0" max="0.4" step="0.01" value="0.08" />
+          </div>
+          <div class="slider-row">
+            <div class="slider-head">
+              <label>Хроматическая аберрация</label>
+              <span id="val-chroma">0.15</span>
+            </div>
+            <input type="range" id="chroma" min="0" max="1" step="0.02" value="0.15" />
+          </div>
+          <div class="slider-row">
+            <div class="slider-head">
+              <label>Анаморфный блик (Lens Flare)</label>
+              <span id="val-flare">0.35</span>
+            </div>
+            <input type="range" id="flare" min="0" max="1.2" step="0.02" value="0.35" />
+          </div>
+          <div class="slider-row">
+            <div class="slider-head">
+              <label>Экспозиция</label>
+              <span id="val-exposure">1.08</span>
+            </div>
+            <input type="range" id="exposure" min="0.3" max="2.5" step="0.05" value="1.08" />
+          </div>
+        </section>
+
+        <!-- Shadows, God Rays, DoF & Parallax -->
+        <section class="panel">
+          <h3>Кино-эффекты и Атмосфера</h3>
+          <div class="slider-row">
+            <div class="slider-head">
+              <label>Лучи света (God Rays)</label>
+              <span id="val-godrays">0.35</span>
+            </div>
+            <input type="range" id="godrays" min="0" max="1.2" step="0.02" value="0.35" />
+          </div>
+          <div class="slider-row">
+            <div class="slider-head">
+              <label>Глубина резкости (Боке)</label>
+              <span id="val-dof-str">0.22</span>
+            </div>
+            <input type="range" id="dof-str" min="0" max="1" step="0.02" value="0.22" />
+          </div>
+          <div class="slider-row">
+            <div class="slider-head">
+              <label>Дистанция фокуса (Z)</label>
+              <span id="val-dof-focus">0.52</span>
+            </div>
+            <input type="range" id="dof-focus" min="0" max="1" step="0.01" value="0.52" />
+          </div>
+          <div class="slider-row">
+            <div class="slider-head">
+              <label>Тени по Depth Map</label>
+              <span id="val-shadow-str">0.55</span>
+            </div>
+            <input type="range" id="shadow-str" min="0" max="1" step="0.02" value="0.55" />
+          </div>
+          <div class="slider-row">
+            <div class="slider-head">
+              <label>SSAO (Затенение углов)</label>
+              <span id="val-ssao">0.35</span>
+            </div>
+            <input type="range" id="ssao" min="0" max="1" step="0.02" value="0.35" />
+          </div>
+          <div class="slider-row">
+            <div class="slider-head">
+              <label>Тень под персонажем</label>
+              <span id="val-contact-sh">0.55</span>
+            </div>
+            <input type="range" id="contact-sh" min="0" max="1" step="0.02" value="0.55" />
+          </div>
+          <div class="slider-row">
+            <div class="slider-head">
+              <label>Рябь на лужах</label>
+              <span id="val-ripples">0.45</span>
+            </div>
+            <input type="range" id="ripples" min="0" max="1.5" step="0.05" value="0.45" />
+          </div>
+          <div class="slider-row">
+            <div class="slider-head">
+              <label>Свет в окнах (Emissive)</label>
+              <span id="val-win-glow">0.40</span>
+            </div>
+            <input type="range" id="win-glow" min="0" max="2" step="0.05" value="0.40" />
+          </div>
+          <div class="control-row">
+            <label>Цвет окон</label>
+            <input type="color" id="win-color" value="#ffb866" />
+          </div>
+          <div class="slider-row">
+            <div class="slider-head">
+              <label>Живое дыхание спрайта</label>
+              <span id="val-breathing">0.40</span>
+            </div>
+            <input type="range" id="breathing" min="0" max="1" step="0.05" value="0.40" />
+          </div>
+          <div class="slider-row">
+            <div class="slider-head">
+              <label>Отражение спрайта в лужах</label>
+              <span id="val-puddle-refl">0.40</span>
+            </div>
+            <input type="range" id="puddle-refl" min="0" max="1" step="0.02" value="0.40" />
+          </div>
+          <div class="slider-row">
+            <div class="slider-head">
+              <label>Плывущий туман (Drift Fog)</label>
+              <span id="val-drift-fog">0.35</span>
+            </div>
+            <input type="range" id="drift-fog" min="0" max="1" step="0.02" value="0.35" />
+          </div>
+          <div class="slider-row">
+            <div class="slider-head">
+              <label>Просвечивание кожи (SSS)</label>
+              <span id="val-sss">0.45</span>
+            </div>
+            <input type="range" id="sss" min="0" max="1.2" step="0.02" value="0.45" />
+          </div>
+          <div class="slider-row">
+            <div class="slider-head">
+              <label>2.5D-параллакс от мышки</label>
+              <span id="val-parallax">0.25</span>
+            </div>
+            <input type="range" id="parallax" min="0" max="1" step="0.02" value="0.25" />
+          </div>
+          <hr />
+          <div class="control-row">
+            <label>Частицы (Погода)</label>
+            <select id="particle-type">
+              <option value="none">Выкл</option>
+              <option value="dust" selected>Пылинки / Светлячки</option>
+              <option value="leaves">Осенние листья</option>
+              <option value="rain">Дождь</option>
+              <option value="snow">Снег</option>
+            </select>
+          </div>
+          <div class="slider-row">
+            <div class="slider-head">
+              <label>Плотность частиц</label>
+              <span id="val-part-amt">0.50</span>
+            </div>
+            <input type="range" id="part-amt" min="0.1" max="1.5" step="0.05" value="0.50" />
+          </div>
+          <hr />
+          <div class="control-row">
+            <label>Авто-камера («Дыхание»)</label>
+            <input type="checkbox" id="auto-cam" />
+          </div>
+          <div class="control-row">
+            <label>Цикл суток (День ↔ Ночь)</label>
+            <input type="checkbox" id="day-cycle" />
+          </div>
+        </section>
+
+        <!-- Multi-Sprite Transform -->
+        <section class="panel">
+          <div class="panel-head">
+            <h3>Персонажи (<span id="sprite-count">1</span>/4)</h3>
+            <button id="btn-add-sprite" class="btn small primary">+</button>
+          </div>
+          <div id="sprites-list"></div>
+          <div id="selected-sprite-controls">
+            <div class="sub-head">
+              <span id="sel-sprite-title">Персонаж #1</span>
+              <div class="sub-actions">
+                <button id="btn-del-sprite" class="btn small danger">Удалить</button>
+              </div>
+            </div>
+            <div class="control-row">
+              <label>Показать спрайт</label>
+              <input type="checkbox" id="sp-visible" checked />
+            </div>
+            <div class="control-row">
+              <label>Отзеркалить (Flip X)</label>
+              <input type="checkbox" id="sp-flipx" />
+            </div>
+            <div class="slider-row">
+              <div class="slider-head">
+                <label>Позиция X</label>
+                <span id="val-sp-x">0.50</span>
+              </div>
+              <input type="range" id="sp-x" min="0.05" max="0.95" step="0.005" value="0.50" />
+            </div>
+            <div class="slider-row">
+              <div class="slider-head">
+                <label>Позиция Y</label>
+                <span id="val-sp-y">0.58</span>
+              </div>
+              <input type="range" id="sp-y" min="0.1" max="1.05" step="0.005" value="0.58" />
+            </div>
+            <div class="slider-row">
+              <div class="slider-head">
+                <label>Масштаб</label>
+                <span id="val-sp-scale">0.84</span>
+              </div>
+              <input type="range" id="sp-scale" min="0.2" max="1.6" step="0.01" value="0.84" />
+            </div>
+            <div class="slider-row">
+              <div class="slider-head">
+                <label>Глубина спрайта (Z)</label>
+                <span id="val-sp-z">0.52</span>
+              </div>
+              <input type="range" id="sp-z" min="0.05" max="1.0" step="0.01" value="0.52" />
+            </div>
+          </div>
+        </section>
+
+        <!-- PBR & Style -->
+        <section class="panel">
+          <h3>Стиль и PBR-карты</h3>
+          <div class="slider-row">
+            <div class="slider-head">
+              <label>Фон: Albedo ↔ Оригинал</label>
+              <span id="val-back-orig">25%</span>
+            </div>
+            <input type="range" id="back-orig" min="0" max="1" step="0.02" value="0.25" />
+          </div>
+          <div class="slider-row">
+            <div class="slider-head">
+              <label>Спрайт: Albedo ↔ Оригинал</label>
+              <span id="val-sp-orig">25%</span>
+            </div>
+            <input type="range" id="sp-orig" min="0" max="1" step="0.02" value="0.25" />
+          </div>
+          <div class="slider-row">
+            <div class="slider-head">
+              <label>Рельеф мазков (Paint Bump)</label>
+              <span id="val-paint-bump">0.45</span>
+            </div>
+            <input type="range" id="paint-bump" min="0" max="1.5" step="0.05" value="0.45" />
+          </div>
+          <div class="slider-row">
+            <div class="slider-head">
+              <label>Аниме-свет спрайта (Toon)</label>
+              <span id="val-sp-toon">0.55</span>
+            </div>
+            <input type="range" id="sp-toon" min="0" max="1" step="0.05" value="0.55" />
+          </div>
+          <hr />
+          <div class="slider-row">
+            <div class="slider-head">
+              <label>Фон: Сила Normal Map</label>
+              <span id="val-back-norm">1.35</span>
+            </div>
+            <input type="range" id="back-norm" min="0" max="2.5" step="0.05" value="1.35" />
+          </div>
+          <div class="slider-row">
+            <div class="slider-head">
+              <label>Спрайт: Сила Normal Map</label>
+              <span id="val-sp-norm">0.55</span>
+            </div>
+            <input type="range" id="sp-norm" min="0" max="2.5" step="0.05" value="0.55" />
+          </div>
+          <div class="slider-row">
+            <div class="slider-head">
+              <label>Сила Specular</label>
+              <span id="val-spec-str">1.15</span>
+            </div>
+            <input type="range" id="spec-str" min="0" max="3.0" step="0.05" value="1.15" />
+          </div>
+          <div class="slider-row">
+            <div class="slider-head">
+              <label>Влияние Depth (3D-рельеф)</label>
+              <span id="val-depth-str">0.85</span>
+            </div>
+            <input type="range" id="depth-str" min="0" max="1.5" step="0.05" value="0.85" />
+          </div>
+          <div class="slider-row">
+            <div class="slider-head">
+              <label>Контровой свет (Rim Light)</label>
+              <span id="val-rim-str">1.05</span>
+            </div>
+            <input type="range" id="rim-str" min="0" max="2.0" step="0.05" value="1.05" />
+          </div>
+          <div class="slider-row">
+            <div class="slider-head">
+              <label>Туман по глубине</label>
+              <span id="val-fog-str">0.26</span>
+            </div>
+            <input type="range" id="fog-str" min="0" max="1.0" step="0.02" value="0.26" />
+          </div>
+          <div class="control-row">
+            <label>Цвет тумана</label>
+            <input type="color" id="fog-color" value="#591f44" />
+          </div>
+          <div class="control-row">
+            <label>Инвертировать Normal Y</label>
+            <input type="checkbox" id="flip-y" />
+          </div>
+        </section>
+      </div>
+    </aside>
+  </div>
+
+  <!-- Asset Loader Modal -->
+  <div id="assets-modal" class="modal hidden">
+    <div class="modal-card">
+      <div class="modal-head">
+        <h3>Загрузка своих ассетов</h3>
+        <button id="btn-close-assets" class="btn small">✕</button>
+      </div>
+      <p class="modal-desc">Выбери группу и перетащи файлы или выбери вручную. Поддерживаются JPG/PNG/WebP.</p>
+      <div class="asset-tabs">
+        <button class="btn small active" data-asset-group="back">Фон (back)</button>
+        <button class="btn small" data-asset-group="sprite">Спрайт (sprite)</button>
+      </div>
+      <div class="asset-slots" id="asset-slots"></div>
+    </div>
+  </div>
+
+  <script src="app.js"></script>
+</body>
+</html>
