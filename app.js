@@ -256,7 +256,7 @@ out vec4 fragColor;
 float luma(vec3 c) { return dot(c, vec3(0.299, 0.587, 0.114)); }
 
 void main() {
-  vec2 uv = vec2(vUv.x, 1.0 - vUv.y);
+  vec2 uv = vUv;
   float depthSamp = texture(uPacked, uv).b;
   vec3 N = texture(uNormal, uv).rgb * 2.0 - 1.0;
   if (uFlipY == 1) N.y = -N.y;
@@ -2014,11 +2014,11 @@ function replaceTextureFromFile(group, key, file) {
       if (isPackedCh) {
         if (textures.back.packed) gl.deleteTexture(textures.back.packed);
         textures.back.packed = buildPackedTexture(sourceImages.back.roughness, sourceImages.back.specular, sourceImages.back.depth);
-      lastBakeKey = '';
       } else {
         if (textures.back[key]) gl.deleteTexture(textures.back[key]);
         textures.back[key] = createTexFromImage(img);
       }
+      lastBakeKey = '';
     }
     ASSETS[group][key] = file.name;
     renderAssetSlots();
