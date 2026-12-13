@@ -240,22 +240,71 @@ void main() {
 }
 `;
 
-const SCENE_FRAG_SRC = `#version 300 es
+// Static background bake shader: precomputes Normal + PaintBump (RGB) and 4-tap Depth SSAO (A) once!
+const BAKE_FRAG_SRC = `#version 300 es
+precision highp float;
+in vec2 vUv;
+uniform sampler2D uNormal;
+uniform sampler2D uPacked;
+uniform sampler2D uOriginal;
+uniform float uNormalStrength;
+uniform float uPaintBump;
+uniform float uSsao;
+uniform int uFlipY;
+out vec4 fragColor;
+
+float luma(vec3 c) { return dot(c, vec3(0.299, 0.587, 0.114)); }
+
+void main() {
+  vec2 uv = vec2(vUv.x, 1.0 - vUv.y);
+  float depthSamp = texture(uPacked, uv).b;
+  vec3 N = texture(uNormal, uv).rgb * 2.0 - 1.0;
+  if (uFlipY == 1) N.y = -N.y;
+  N.xy *= uNormalStrength;
+
+  if (uPaintBump > 0.001 && depthSamp > 0.04) {
+    vec2 px = vec2(1.0 / 2720.0, 1.0 / 1530.0) * 1.6;
+    float hC = luma(texture(uOriginal, uv).rgb);
+    float hR = luma(texture(uOriginal, uv + vec2(px.x, 0.0)).rgb);
+    float hD = luma(texture(uOriginal, uv + vec2(0.0, px.y)).rgb);
+    N.xy += vec2(hC - hR, hD - hC) * (uPaintBump * 2.8);
+  }
+  N = normalize(N);
+
+  float ao = 1.0;
+  if (uSsao > 0.01 && depthSamp > 0.04) {
+    float occ = 0.0;
+    vec2 rad = vec2(0.008, 0.014);
+    for (int k = 0; k < 4; k++) {
+      float a = float(k) * 1.5707963 + 0.785398;
+      float nd = texture(uPacked, clamp(uv + vec2(cos(a), sin(a)) * rad, 0.001, 0.999)).b;
+      float diff = nd - depthSamp;
+      if (diff > 0.01 && diff < 0.16) occ += smoothstep(0.01, 0.08, diff);
+    }
+    ao = 1.0 - (occ * 0.25) * uSsao * 0.85;
+  }
+
+  fragColor = vec4(N * 0.5 + 0.5, ao);
+}
+`;
+
+function makeSceneFragSrc(isSprite) {
+return `#version 300 es
 precision highp float;
 
 #define MAX_LIGHTS ${MAX_LIGHTS}
 #define PI 3.14159265359
+#define IS_SPRITE ${isSprite ? 1 : 0}
 
 in vec2 vTexUv;
 in vec2 vSceneUv;
 
 uniform sampler2D uAlbedo;
-uniform sampler2D uNormal;
+uniform sampler2D uNormal;   // For back: pre-baked Normal+PaintBump (RGB) & SSAO (A)!
 uniform sampler2D uPacked;   // R = Roughness, G = Specular, B = Depth
 uniform sampler2D uOriginal;
 
 uniform int uViewMode;
-uniform int uIsSprite;
 uniform float uAspect;
 uniform float uSpriteZ;
 uniform vec2 uParallaxOffset;
@@ -275,9 +324,9 @@ uniform vec3 uLightPos[MAX_LIGHTS];
 uniform vec3 uLightColor[MAX_LIGHTS];
 uniform float uLightInt[MAX_LIGHTS];
 uniform float uLightRad[MAX_LIGHTS];
-uniform int uLightType[MAX_LIGHTS];     // 0=point, 1=spot
-uniform vec2 uLightDir[MAX_LIGHTS];     // 2D spot direction (unit)
-uniform float uLightCone[MAX_LIGHTS];   // cos(halfAngle)
+uniform int uLightType[MAX_LIGHTS];
+uniform vec2 uLightDir[MAX_LIGHTS];
+uniform float uLightCone[MAX_LIGHTS];
 
 uniform float uNormalStrength;
 uniform float uSpecStrength;
@@ -287,7 +336,6 @@ uniform float uFogStrength;
 uniform vec3 uFogColor;
 uniform int uFlipY;
 uniform float uOrigBlend;
-uniform float uPaintBump;
 uniform float uToonStrength;
 
 uniform float uSkyTintStrength;
@@ -297,7 +345,6 @@ uniform vec3 uSkyHorizon;
 uniform vec2 uSunPos;
 
 uniform float uTime;
-uniform float uSsao;
 uniform float uContactShadow;
 uniform vec2 uSpriteFoot;
 uniform float uRipples;
@@ -340,12 +387,13 @@ vec3 fresnelSchlick(float cosTheta, vec3 F0) {
   return F0 + (1.0 - F0) * (m2 * m2 * m);
 }
 
-vec3 evalLight(vec3 N, vec3 V, vec3 L, vec3 albedo, float roughness, vec3 F0, vec3 radiance, float toon) {
-  float rawNdotL = max(dot(N, L), 0.0);
-  if (rawNdotL <= 0.0) return vec3(0.0);
-
+vec3 evalLight(vec3 N, vec3 V, vec3 L, float rawNdotL, vec3 albedo, float roughness, vec3 F0, vec3 radiance) {
+#if IS_SPRITE == 1
   float toonRamp = smoothstep(0.06, 0.18, rawNdotL) * 0.62 + smoothstep(0.42, 0.56, rawNdotL) * 0.38;
-  float NdotL = mix(rawNdotL, toonRamp, toon);
+  float NdotL = mix(rawNdotL, toonRamp, uToonStrength);
+#else
+  float NdotL = rawNdotL;
+#endif
 
   vec3 H = normalize(V + L);
   float D = distributionGGX(N, H, roughness);
@@ -353,27 +401,29 @@ vec3 evalLight(vec3 N, vec3 V, vec3 L, vec3 albedo, float roughness, vec3 F0, ve
   vec3 F = fresnelSchlick(max(dot(H, V), 0.0), F0);
 
   vec3 spec = (D * G * F) / max(4.0 * max(dot(N, V), 0.001) * max(rawNdotL, 0.05), 0.001);
-  if (toon > 0.01) {
+#if IS_SPRITE == 1
+  if (uToonStrength > 0.01) {
     float specLum = max(spec.r, max(spec.g, spec.b));
     vec3 toonSpec = smoothstep(0.18, 0.32, specLum) * F0 * 1.4;
-    spec = mix(spec, toonSpec, toon * 0.75);
+    spec = mix(spec, toonSpec, uToonStrength * 0.75);
   }
+#endif
 
   vec3 kD = vec3(1.0) - F;
   vec3 diffuse = kD * albedo / PI;
   return (diffuse * NdotL + spec * rawNdotL) * radiance;
 }
 
-// Fast 5-step Screen-Space Depth Shadow march
+#if IS_SPRITE == 0
 float traceDepthShadow(vec2 startUv, float startDepth, vec2 targetUv, float targetDepth) {
-  if (uShadowStrength < 0.01 || uIsSprite == 1 || startDepth < 0.04) return 1.0;
+  if (uShadowStrength < 0.01 || startDepth < 0.04) return 1.0;
   vec2 delta = targetUv - startUv;
   float len = length(delta);
   if (len < 0.005) return 1.0;
-  vec2 stepUv = (delta / len) * min(len, 0.22) / 5.0;
+  vec2 stepUv = (delta / len) * min(len, 0.22) * 0.2;
   float shadow = 1.0;
   for (int s = 1; s <= 5; s++) {
-    float t = float(s) / 5.0;
+    float t = float(s) * 0.2;
     vec2 sampleUv = clamp(startUv + stepUv * float(s), 0.001, 0.999);
     float d = texture(uPacked, sampleUv).b * uDepthStrength;
     float rayZ = mix(startDepth, targetDepth, t * min(1.0, 0.22 / max(len, 0.001)));
@@ -384,40 +434,40 @@ float traceDepthShadow(vec2 startUv, float startDepth, vec2 targetUv, float targ
   }
   return shadow;
 }
+#endif
 
 void main() {
-  // 2.5D Parallax UV offset + Sprite Flip X & Idle Breathing
   vec2 baseUv = vTexUv;
-  if (uIsSprite == 1) {
-    if (uFlipX == 1) baseUv.x = 1.0 - baseUv.x;
-    if (uIsReflection == 1) {
-      baseUv.y = 1.0 - baseUv.y;
-      baseUv.x += sin(baseUv.y * 50.0 + uTime * 3.2) * 0.012 * (0.3 + uRipples);
-    } else if (uBreathing > 0.005) {
-      float breath = sin(uTime * 2.1) * 0.0055 * uBreathing;
-      float torsoMask = smoothstep(0.95, 0.25, baseUv.y);
-      baseUv.y += breath * torsoMask;
-      float sway = sin(uTime * 1.4 + baseUv.y * 5.0) * 0.0028 * uBreathing * smoothstep(0.2, 0.85, baseUv.y);
-      baseUv.x += sway;
-    }
+#if IS_SPRITE == 1
+  if (uFlipX == 1) baseUv.x = 1.0 - baseUv.x;
+  if (uIsReflection == 1) {
+    baseUv.y = 1.0 - baseUv.y;
+    baseUv.x += sin(baseUv.y * 50.0 + uTime * 3.2) * 0.012 * (0.3 + uRipples);
+  } else if (uBreathing > 0.005) {
+    float breath = sin(uTime * 2.1) * 0.0055 * uBreathing;
+    baseUv.y += breath * smoothstep(0.95, 0.25, baseUv.y);
+    baseUv.x += sin(uTime * 1.4 + baseUv.y * 5.0) * 0.0028 * uBreathing * smoothstep(0.2, 0.85, baseUv.y);
   }
-
+  vec2 pUv = baseUv;
+  vec3 rsd = texture(uPacked, pUv).rgb;
+#else
   vec2 pUv = baseUv;
   vec3 rsd;
-  if (uIsSprite == 0 && (abs(uParallaxOffset.x) + abs(uParallaxOffset.y)) > 0.00001) {
+  if ((abs(uParallaxOffset.x) + abs(uParallaxOffset.y)) > 0.00001) {
     float rawDepth = texture(uPacked, baseUv).b;
     pUv = clamp(baseUv + uParallaxOffset * (rawDepth - 0.35), 0.001, 0.999);
     rsd = texture(uPacked, pUv).rgb;
   } else {
     rsd = texture(uPacked, pUv).rgb;
   }
+#endif
 
   float roughSamp = rsd.r;
   float specSamp = rsd.g;
   float depthSamp = rsd.b;
 
-  // Fast Early-Out for pure sky pixels (~35% of screen!) when sky tint is full
-  if (uIsSprite == 0 && uViewMode == 0 && uSkyTintStrength > 0.99 && depthSamp < 0.005) {
+#if IS_SPRITE == 0
+  if (uViewMode == 0 && uSkyTintStrength > 0.99 && depthSamp < 0.005) {
     float yGrad = clamp(1.0 - vSceneUv.y * 1.55, 0.0, 1.0);
     vec3 skyGrad = mix(uSkyHorizon, uSkyMid, smoothstep(0.0, 0.52, yGrad));
     skyGrad = mix(skyGrad, uSkyTop, smoothstep(0.45, 1.0, yGrad));
@@ -428,27 +478,34 @@ void main() {
     fragColor = vec4(skyGrad * cloudTex + sunGlow + uSkyHorizon * haze, 1.0);
     return;
   }
+#endif
 
   vec4 albedoSamp = texture(uAlbedo, pUv);
-  float alpha = (uIsSprite == 1) ? albedoSamp.a : 1.0;
+#if IS_SPRITE == 1
+  float alpha = albedoSamp.a;
   if (alpha < 0.02) discard;
+#else
+  float alpha = 1.0;
+#endif
 
-  vec3 normalSamp = texture(uNormal, pUv).rgb;
+  vec4 normTex = texture(uNormal, pUv);
 
-  // Debug inspection views
   if (uViewMode == 1) { fragColor = vec4(albedoSamp.rgb, alpha); return; }
-  if (uViewMode == 2) { fragColor = vec4(normalSamp, alpha); return; }
+  if (uViewMode == 2) { fragColor = vec4(normTex.rgb, alpha); return; }
   if (uViewMode == 3) { fragColor = vec4(vec3(roughSamp), alpha); return; }
   if (uViewMode == 4) { fragColor = vec4(vec3(specSamp), alpha); return; }
   if (uViewMode == 5) { fragColor = vec4(vec3(depthSamp), alpha); return; }
   if (uViewMode == 6) {
     vec4 origS = texture(uOriginal, pUv);
-    fragColor = vec4(origS.rgb, (uIsSprite == 1) ? origS.a : 1.0);
+    fragColor = vec4(origS.rgb, (IS_SPRITE == 1) ? origS.a : 1.0);
     return;
   }
 
-  // Only sample uOriginal when needed (saves a full-res fetch when OrigBlend=0 & PaintBump=0)
-  bool needOrig = (uOrigBlend > 0.001) || (uIsSprite == 0 && (uPaintBump > 0.001 || (uSkyTintStrength > 0.001 && depthSamp < 0.06)));
+#if IS_SPRITE == 0
+  bool needOrig = (uOrigBlend > 0.001) || (uSkyTintStrength > 0.001 && depthSamp < 0.06);
+#else
+  bool needOrig = (uOrigBlend > 0.001);
+#endif
   vec3 origRgb = needOrig ? texture(uOriginal, pUv).rgb : albedoSamp.rgb;
 
   vec3 baseRgb = mix(albedoSamp.rgb, origRgb, uOrigBlend);
@@ -456,72 +513,61 @@ void main() {
   float roughness = clamp(roughSamp, 0.08, 1.0);
   vec3 F0 = vec3(0.04 + specSamp * 0.45 * uSpecStrength);
 
-  vec3 N = normalSamp * 2.0 - 1.0;
-  if (uFlipY == 1) N.y = -N.y;
-  if (uIsSprite == 1 && uFlipX == 1) N.x = -N.x;
-  N.xy *= uNormalStrength;
-
-  if (uIsSprite == 0 && uPaintBump > 0.001 && depthSamp > 0.04) {
-    vec2 px = vec2(1.0 / 2720.0, 1.0 / 1530.0) * 1.6;
-    float hC = luma(origRgb);
-    float hR = luma(texture(uOriginal, pUv + vec2(px.x, 0.0)).rgb);
-    float hD = luma(texture(uOriginal, pUv + vec2(0.0, px.y)).rgb);
-    N.xy += vec2(hC - hR, hD - hC) * (uPaintBump * 2.8);
-  }
-
-  // Animated water ripples on wet road puddles
+#if IS_SPRITE == 0
+  // Pre-baked Normal+PaintBump (RGB) and SSAO (A) — 1 single texture fetch!
+  vec3 N = normTex.rgb * 2.0 - 1.0;
+  float ao = normTex.a;
   float groundMask = smoothstep(0.22, 0.52, N.y) * smoothstep(0.50, 0.62, vSceneUv.y);
-  float wetMask = (uIsSprite == 0)
-    ? smoothstep(0.35, 0.75, specSamp) * (1.0 - smoothstep(0.15, 0.55, roughSamp)) * groundMask
-    : 0.0;
+  float wetMask = smoothstep(0.35, 0.75, specSamp) * (1.0 - smoothstep(0.15, 0.55, roughSamp)) * groundMask;
   if (wetMask > 0.01 && uRipples > 0.01) {
     vec2 rp = pUv * vec2(45.0, 85.0);
     float w1 = sin(rp.x * 1.3 + uTime * 2.6 + cos(rp.y * 0.9 - uTime * 1.9));
     float w2 = cos(rp.y * 1.7 - uTime * 3.1 + sin(rp.x * 1.1 + uTime * 2.2));
-    N.xy += vec2(w1, w2) * 0.07 * uRipples * wetMask;
+    N = normalize(vec3(N.xy + vec2(w1, w2) * (0.07 * uRipples * wetMask), N.z));
   }
+  float zPos = depthSamp * uDepthStrength;
+  float solidMask = smoothstep(0.02, 0.06, depthSamp);
+#else
+  vec3 N = normTex.rgb * 2.0 - 1.0;
+  if (uFlipY == 1) N.y = -N.y;
+  if (uFlipX == 1) N.x = -N.x;
+  N.xy *= uNormalStrength;
   N = normalize(N);
+  float ao = 1.0;
+  float zPos = uSpriteZ + (depthSamp - 0.5) * 0.22 * uDepthStrength;
+  float solidMask = 1.0;
+#endif
 
-  float toon = (uIsSprite == 1) ? uToonStrength : 0.0;
-  float zPos = (uIsSprite == 1)
-    ? (uSpriteZ + (depthSamp - 0.5) * 0.22 * uDepthStrength)
-    : (depthSamp * uDepthStrength);
   vec3 fragPos = vec3(vSceneUv.x * uAspect, 1.0 - vSceneUv.y, zPos);
   vec3 V = vec3(0.0, 0.0, 1.0);
 
-  // 1. Hemisphere Ambient + Fast 4-tap Depth SSAO (all uniform colors pre-linearized on CPU!)
-  float hemi = N.y * 0.5 + 0.5;
-  vec3 ambColor = mix(uAmbGround, uAmbSky, hemi);
-  float ao = 1.0;
-  if (uIsSprite == 0 && uSsao > 0.01 && depthSamp > 0.04) {
-    float occ = 0.0;
-    vec2 rad = vec2(0.008, 0.014);
-    for (int k = 0; k < 4; k++) {
-      float a = float(k) * 1.5707963 + 0.785398;
-      float nd = texture(uPacked, clamp(pUv + vec2(cos(a), sin(a)) * rad, 0.001, 0.999)).b;
-      float diff = nd - depthSamp;
-      if (diff > 0.01 && diff < 0.16) occ += smoothstep(0.01, 0.08, diff);
-    }
-    ao = 1.0 - (occ * 0.25) * uSsao * 0.85;
-  }
-  vec3 color = albedo * ambColor * uAmbInt * ao;
+  // 1. Hemisphere Ambient
+  vec3 ambColor = mix(uAmbGround, uAmbSky, N.y * 0.5 + 0.5);
+  vec3 color = albedo * ambColor * (uAmbInt * ao);
 
-  // Mask out sky pixels (depth ~ 0) so directional & local lights only hit physical geometry
-  float solidMask = (uIsSprite == 1) ? 1.0 : smoothstep(0.02, 0.06, depthSamp);
-
-  // 2. Directional Light
+  // 2. Directional Light (skip Depth Shadow raymarch if NdotL <= 0!)
   if (uDirEnabled == 1 && uDirInt > 0.001 && solidMask > 0.001) {
     vec3 L = normalize(uDirVec);
-    float sh = traceDepthShadow(pUv, zPos, pUv + vec2(L.x, -L.y) * 0.22, zPos + L.z * 0.4);
-    vec3 rad = uDirColor * (uDirInt * PI * sh * solidMask);
-    color += evalLight(N, V, L, albedo, roughness, F0, rad, toon);
+    float NdotL = dot(N, L);
+    if (NdotL > 0.0) {
+#if IS_SPRITE == 0
+      float sh = traceDepthShadow(pUv, zPos, pUv + vec2(L.x, -L.y) * 0.22, zPos + L.z * 0.4);
+#else
+      float sh = 1.0;
+#endif
+      color += evalLight(N, V, L, NdotL, albedo, roughness, F0, uDirColor * (uDirInt * PI * sh * solidMask));
+    }
   }
 
   // 3. Local Point & Spot Lights
   float r1 = 1.0 - max(dot(N, V), 0.0);
   float r2 = r1 * r1;
   float rawRim = r2 * r2;
-  float fresnelRim = mix(rawRim, smoothstep(0.32, 0.55, rawRim), toon);
+#if IS_SPRITE == 1
+  float fresnelRim = mix(rawRim, smoothstep(0.32, 0.55, rawRim), uToonStrength);
+#else
+  float fresnelRim = rawRim;
+#endif
 
   if (solidMask > 0.001) for (int i = 0; i < MAX_LIGHTS; i++) {
     if (i >= uLightCount) break;
@@ -548,95 +594,102 @@ void main() {
     float window = clamp(1.0 - nd2 * nd2, 0.0, 1.0);
     atten *= window * window * spotFactor * solidMask;
 
-    vec2 lightUv = vec2(lPos.x / uAspect, 1.0 - lPos.y);
-    float sh = (i == 0) ? traceDepthShadow(pUv, zPos, lightUv, lPos.z) : 1.0;
-
     vec3 L = toLight / max(dist, 0.0001);
     vec3 lColInt = uLightColor[i] * (uLightInt[i] * atten);
-    color += evalLight(N, V, L, albedo, roughness, F0, lColInt * (sh * PI), toon);
+    float NdotL = dot(N, L);
+    if (NdotL > 0.0) {
+#if IS_SPRITE == 0
+      vec2 lightUv = vec2(lPos.x / uAspect, 1.0 - lPos.y);
+      float sh = (i == 0) ? traceDepthShadow(pUv, zPos, lightUv, lPos.z) : 1.0;
+#else
+      float sh = 1.0;
+#endif
+      color += evalLight(N, V, L, NdotL, albedo, roughness, F0, lColInt * (sh * PI));
+    }
 
-    if (uRimStrength > 0.001 && uIsReflection == 0) {
+#if IS_SPRITE == 1
+    if (uIsReflection == 0) {
+      if (uRimStrength > 0.001) {
+        float behind = clamp(0.45 - L.z, 0.0, 1.0);
+        color += lColInt * (fresnelRim * behind * uRimStrength * 1.4);
+      }
+      if (uSss > 0.005) {
+        float backScatter = pow(clamp(dot(V, -L) * 0.5 + 0.5, 0.0, 1.0), 2.2) * (1.0 - max(NdotL, 0.0) * 0.7);
+        color += (vec3(1.0, 0.32, 0.28) * albedo) * lColInt * (backScatter * uSss * 0.55);
+      }
+    }
+#else
+    if (uRimStrength > 0.001) {
       float behind = clamp(0.45 - L.z, 0.0, 1.0);
-      float spriteBoost = (uIsSprite == 1) ? 1.4 : 0.45;
-      color += lColInt * (fresnelRim * behind * uRimStrength * spriteBoost);
+      color += lColInt * (fresnelRim * behind * uRimStrength * 0.45);
     }
-
-    if (uIsSprite == 1 && uSss > 0.005 && uIsReflection == 0) {
-      float backScatter = pow(clamp(dot(V, -L) * 0.5 + 0.5, 0.0, 1.0), 2.2) * (1.0 - max(dot(N, L), 0.0) * 0.7);
-      vec3 sssTint = vec3(1.0, 0.32, 0.28) * albedo;
-      color += sssTint * lColInt * (backScatter * uSss * 0.55);
-    }
+#endif
   }
 
-  // 4. Sky Gradient, Sun Glow & Wet Road Reflections
-  if (uIsSprite == 0 && uSkyTintStrength > 0.001) {
+#if IS_SPRITE == 0
+  if (uSkyTintStrength > 0.001) {
     float skyMask = 1.0 - smoothstep(0.0, 0.055, depthSamp);
     if (skyMask > 0.001) {
       float yGrad = clamp(1.0 - vSceneUv.y * 1.55, 0.0, 1.0);
       vec3 skyGrad = mix(uSkyHorizon, uSkyMid, smoothstep(0.0, 0.52, yGrad));
       skyGrad = mix(skyGrad, uSkyTop, smoothstep(0.45, 1.0, yGrad));
-
       float sunDist = length((vSceneUv - uSunPos) * vec2(uAspect, 1.0));
       vec3 sunGlow = uSkyHorizon * exp(-sunDist * 3.8) * 1.45;
-
       float cloudTex = mix(0.75, 1.22, luma(origRgb));
-      vec3 finalSky = skyGrad * cloudTex + sunGlow;
-      color = mix(color, finalSky, skyMask * uSkyTintStrength);
+      color = mix(color, skyGrad * cloudTex + sunGlow, skyMask * uSkyTintStrength);
     }
-
     if (wetMask > 0.001) {
-      vec3 puddleRefl = mix(uSkyMid, uSkyHorizon, 0.72) * 0.65;
-      color += puddleRefl * (wetMask * uSkyTintStrength * uSpecStrength);
+      color += mix(uSkyMid, uSkyHorizon, 0.72) * (0.65 * wetMask * uSkyTintStrength * uSpecStrength);
     }
   }
 
-  // 4b. Emissive Building Windows (vertical glossy glass on buildings)
-  if (uIsSprite == 0 && uWindowGlow > 0.01) {
+  if (uWindowGlow > 0.01) {
     float winMask = smoothstep(0.58, 0.85, specSamp) * (1.0 - smoothstep(0.15, 0.35, N.y)) * smoothstep(0.05, 0.12, depthSamp) * (1.0 - smoothstep(0.75, 0.92, vSceneUv.y));
-    if (winMask > 0.01) {
-      color += uWindowColor * (uWindowGlow * 1.8 * winMask);
-    }
+    if (winMask > 0.01) color += uWindowColor * (uWindowGlow * 1.8 * winMask);
   }
 
-  // 4c. Ground Contact Shadow under Sprite
-  if (uIsSprite == 0 && uContactShadow > 0.01 && groundMask > 0.01) {
+  if (uContactShadow > 0.01 && groundMask > 0.01) {
     vec2 dFoot = (vSceneUv - uSpriteFoot) * vec2(uAspect, 2.8);
-    float shEllipse = exp(-dot(dFoot, dFoot) * 32.0);
-    color *= 1.0 - shEllipse * uContactShadow * 0.72 * groundMask;
+    color *= 1.0 - exp(-dot(dFoot, dFoot) * 32.0) * (uContactShadow * 0.72 * groundMask);
   }
 
-  // 5. Depth Fog, Drifting Volumetric Fog & Horizon Haze
   if (uFogStrength > 0.001) {
-    float fogFactor = (uIsSprite == 1)
-      ? clamp((1.0 - uSpriteZ) * uFogStrength * 0.55, 0.0, 0.75)
-      : clamp(pow(1.0 - depthSamp, 1.7) * uFogStrength * smoothstep(0.0, 0.06, depthSamp), 0.0, 0.88);
+    float fogFactor = clamp(pow(1.0 - depthSamp, 1.7) * uFogStrength * smoothstep(0.0, 0.06, depthSamp), 0.0, 0.88);
     color = mix(color, uFogColor, fogFactor);
   }
 
-  if (uIsSprite == 0 && uDriftFog > 0.005 && depthSamp > 0.04 && depthSamp < 0.72) {
+  if (uDriftFog > 0.005 && depthSamp > 0.04 && depthSamp < 0.72) {
     vec2 fUv = vSceneUv * vec2(3.5, 5.0);
     float w1 = sin(fUv.x * 2.1 + uTime * 0.25 + sin(fUv.y * 1.8 - uTime * 0.15));
     float w2 = cos(fUv.x * 4.3 - uTime * 0.18 + cos(fUv.y * 3.1 + uTime * 0.12));
     float mist = smoothstep(-0.3, 1.2, (w1 + w2) * 0.5) * smoothstep(0.72, 0.15, depthSamp) * smoothstep(0.32, 0.85, vSceneUv.y);
-    vec3 mistCol = mix(uFogColor, uSkyHorizon, 0.35);
-    color = mix(color, mistCol, mist * uDriftFog * 0.55);
+    color = mix(color, mix(uFogColor, uSkyHorizon, 0.35), mist * uDriftFog * 0.55);
   }
 
   if (uSkyTintStrength > 0.01) {
     float dSun = length((vSceneUv - uSunPos) * vec2(uAspect, 1.0));
-    float haze = exp(-dSun * 3.2) * 0.14 * uSkyTintStrength;
-    color += uSkyHorizon * haze * (uIsSprite == 1 ? 0.35 : 1.0);
+    color += uSkyHorizon * (exp(-dSun * 3.2) * 0.14 * uSkyTintStrength);
   }
-
+  fragColor = vec4(color, 1.0);
+#else
+  if (uFogStrength > 0.001) {
+    float fogFactor = clamp((1.0 - uSpriteZ) * uFogStrength * 0.55, 0.0, 0.75);
+    color = mix(color, uFogColor, fogFactor);
+  }
+  if (uSkyTintStrength > 0.01) {
+    float dSun = length((vSceneUv - uSunPos) * vec2(uAspect, 1.0));
+    color += uSkyHorizon * (exp(-dSun * 3.2) * 0.049 * uSkyTintStrength);
+  }
   if (uIsReflection == 1) {
     float fade = smoothstep(0.0, 0.65, 1.0 - vTexUv.y) * smoothstep(0.55, 0.72, vSceneUv.y);
     fragColor = vec4(color * 0.75, alpha * fade * uPuddleRefl * 0.55);
     return;
   }
-
   fragColor = vec4(color, alpha);
+#endif
 }
 `;
+}
 
 const POST_VERT_SRC = `#version 300 es
 precision highp float;
@@ -847,7 +900,7 @@ void main() {
 const glCanvas = document.getElementById('gl-canvas');
 const overlayCanvas = document.getElementById('overlay-canvas');
 const overlayCtx = overlayCanvas.getContext('2d');
-const gl = glCanvas.getContext('webgl2', { alpha: false, antialias: true, preserveDrawingBuffer: true });
+const gl = glCanvas.getContext('webgl2', { alpha: false, antialias: false, preserveDrawingBuffer: false, powerPreference: 'high-performance' });
 const hasFloatExt = gl.getExtension('EXT_color_buffer_float');
 
 function compileShader(type, src) {
@@ -873,7 +926,9 @@ function createProgram(vs, fs) {
   return p;
 }
 
-const sceneProg = createProgram(VERT_SRC, SCENE_FRAG_SRC);
+const bakeProg = createProgram(POST_VERT_SRC, BAKE_FRAG_SRC);
+const backProg = createProgram(VERT_SRC, makeSceneFragSrc(false));
+const spriteProg = createProgram(VERT_SRC, makeSceneFragSrc(true));
 const dofProg = createProgram(POST_VERT_SRC, DOF_FRAG_SRC);
 const fxProg = createProgram(POST_VERT_SRC, FX_FRAG_SRC);
 const postProg = createProgram(POST_VERT_SRC, POST_FRAG_SRC);
@@ -889,26 +944,41 @@ gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 16, 0);
 gl.enableVertexAttribArray(1);
 gl.vertexAttribPointer(1, 2, gl.FLOAT, false, 16, 8);
 
-// Scene uniforms
-const U = {};
-[
+// Bake uniforms (static Normal + PaintBump + SSAO pass)
+const B = {};
+['uNormal', 'uPacked', 'uOriginal', 'uNormalStrength', 'uPaintBump', 'uSsao', 'uFlipY']
+  .forEach((n) => (B[n] = gl.getUniformLocation(bakeProg, n)));
+gl.useProgram(bakeProg);
+gl.uniform1i(B.uNormal, 0);
+gl.uniform1i(B.uPacked, 1);
+gl.uniform1i(B.uOriginal, 2);
+
+const SCENE_UNIFORMS = [
   'uRect', 'uAlbedo', 'uNormal', 'uPacked', 'uOriginal',
-  'uViewMode', 'uIsSprite', 'uAspect', 'uSpriteZ', 'uParallaxOffset', 'uShadowStrength',
+  'uViewMode', 'uAspect', 'uSpriteZ', 'uParallaxOffset', 'uShadowStrength',
   'uAmbSky', 'uAmbGround', 'uAmbInt',
   'uDirEnabled', 'uDirColor', 'uDirInt', 'uDirVec',
   'uLightCount', 'uLightPos', 'uLightColor', 'uLightInt', 'uLightRad', 'uLightType', 'uLightDir', 'uLightCone',
   'uNormalStrength', 'uSpecStrength', 'uDepthStrength', 'uRimStrength',
-  'uFogStrength', 'uFogColor', 'uFlipY', 'uOrigBlend', 'uPaintBump', 'uToonStrength',
+  'uFogStrength', 'uFogColor', 'uFlipY', 'uOrigBlend', 'uToonStrength',
   'uSkyTintStrength', 'uSkyTop', 'uSkyMid', 'uSkyHorizon', 'uSunPos',
-  'uTime', 'uSsao', 'uContactShadow', 'uSpriteFoot', 'uRipples', 'uWindowGlow', 'uWindowColor', 'uBreathing', 'uFlipX',
+  'uTime', 'uContactShadow', 'uSpriteFoot', 'uRipples', 'uWindowGlow', 'uWindowColor', 'uBreathing', 'uFlipX',
   'uIsReflection', 'uPuddleRefl', 'uDriftFog', 'uSss',
-].forEach((n) => (U[n] = gl.getUniformLocation(sceneProg, n)));
+];
 
-gl.useProgram(sceneProg);
-gl.uniform1i(U.uAlbedo, 0);
-gl.uniform1i(U.uNormal, 1);
-gl.uniform1i(U.uPacked, 2);
-gl.uniform1i(U.uOriginal, 3);
+function bindSceneUniforms(prog) {
+  const map = {};
+  SCENE_UNIFORMS.forEach((n) => (map[n] = gl.getUniformLocation(prog, n)));
+  gl.useProgram(prog);
+  gl.uniform1i(map.uAlbedo, 0);
+  gl.uniform1i(map.uNormal, 1);
+  gl.uniform1i(map.uPacked, 2);
+  gl.uniform1i(map.uOriginal, 3);
+  return map;
+}
+
+const UB = bindSceneUniforms(backProg);
+const US = bindSceneUniforms(spriteProg);
 
 // Fixed-res Separable DoF uniforms
 const D = {
@@ -941,12 +1011,15 @@ gl.uniform1i(P.uBackDepthTex, 2);
 gl.uniform1i(P.uFxTex, 3);
 gl.uniform1i(P.uDofTex, 4);
 
-// Offscreen FBOs (32-bit R11F_G11F_B10F HDR for 2x VRAM bandwidth + Separable DoF ping-pong)
+// Offscreen FBOs (32-bit R11F_G11F_B10F HDR for 2x VRAM bandwidth + Separable DoF + Static Back Normal/AO Bake)
 let sceneFbo = null, sceneTex = null, origFbo = null, origTex = null;
 let fxFbo = null, fxTex = null, dofFbo = null, dofTex = null, dofTmpFbo = null, dofTmpTex = null;
+let bakeFbo = null, bakeTex = null;
+let lastBakeKey = '';
 let fboW = 0, fboH = 0;
 const FX_W = 480, FX_H = 270;
 const DOF_W = 640, DOF_H = 360;
+const BAKE_W = 1360, BAKE_H = 765;
 
 function makeFbo(w, h, hdr) {
   const fbo = gl.createFramebuffer();
@@ -981,6 +1054,8 @@ function ensureFbos(w, h) {
     dofFbo = df.fbo; dofTex = df.tex;
     const dt = makeFbo(DOF_W, DOF_H, true);
     dofTmpFbo = dt.fbo; dofTmpTex = dt.tex;
+    const bk = makeFbo(BAKE_W, BAKE_H, false);
+    bakeFbo = bk.fbo; bakeTex = bk.tex;
   }
   if (w === fboW && h === fboH && sceneFbo) return;
   if (sceneFbo) { gl.deleteFramebuffer(sceneFbo); gl.deleteTexture(sceneTex); }
@@ -1150,23 +1225,30 @@ function bindTextureSet(set) {
 const mouseNorm = { targetX: 0, targetY: 0, x: 0, y: 0 };
 
 // ---------------- Render Core ----------------
-function drawScenePass(targetFbo, w, h, viewModeOverride, t, parallaxScale = 1) {
-  gl.bindFramebuffer(gl.FRAMEBUFFER, targetFbo);
-  gl.viewport(0, 0, w, h);
-  gl.clearColor(0, 0, 0, 1);
-  gl.clear(gl.COLOR_BUFFER_BIT);
-
-  gl.useProgram(sceneProg);
+function ensureBakedBack() {
+  const key = `${state.pbr.backNormalStrength}|${state.pbr.paintBump}|${state.fx.ssao ?? 0.35}|${state.pbr.flipY ? 1 : 0}|${ASSETS.back.normal}|${ASSETS.back.depth}|${ASSETS.back.original}`;
+  if (key === lastBakeKey || !bakeFbo || !textures.back.normal || !textures.back.packed) return;
+  lastBakeKey = key;
+  gl.bindFramebuffer(gl.FRAMEBUFFER, bakeFbo);
+  gl.viewport(0, 0, BAKE_W, BAKE_H);
+  gl.disable(gl.BLEND);
+  gl.useProgram(bakeProg);
   gl.bindVertexArray(quadVao);
+  gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, textures.back.normal);
+  gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, textures.back.packed);
+  gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_2D, textures.back.original);
+  gl.uniform1f(B.uNormalStrength, state.pbr.backNormalStrength);
+  gl.uniform1f(B.uPaintBump, state.pbr.paintBump);
+  gl.uniform1f(B.uSsao, state.fx.ssao ?? 0.35);
+  gl.uniform1i(B.uFlipY, state.pbr.flipY ? 1 : 0);
+  gl.drawArrays(gl.TRIANGLES, 0, 6);
+}
 
-  const pStr = state.fx.parallax * 0.018 * parallaxScale;
-  const pOffX = mouseNorm.x * pStr;
-  const pOffY = mouseNorm.y * pStr;
-
+function uploadSharedSceneUniforms(U, viewModeOverride, t, count, az, el, pOffX, pOffY) {
   gl.uniform1i(U.uViewMode, viewModeOverride);
   gl.uniform1f(U.uAspect, SCENE_ASPECT);
-  gl.uniform2f(U.uParallaxOffset, pOffX, pOffY);
-  gl.uniform1f(U.uShadowStrength, state.fx.shadowStrength);
+  if (U.uParallaxOffset) gl.uniform2f(U.uParallaxOffset, pOffX, pOffY);
+  if (U.uShadowStrength) gl.uniform1f(U.uShadowStrength, state.fx.shadowStrength);
 
   gl.uniform3fv(U.uAmbSky, hexToLinear(state.ambient.sky));
   gl.uniform3fv(U.uAmbGround, hexToLinear(state.ambient.ground));
@@ -1175,9 +1257,49 @@ function drawScenePass(targetFbo, w, h, viewModeOverride, t, parallaxScale = 1) 
   gl.uniform1i(U.uDirEnabled, state.dirLight.enabled ? 1 : 0);
   gl.uniform3fv(U.uDirColor, hexToLinear(state.dirLight.color));
   gl.uniform1f(U.uDirInt, state.dirLight.intensity);
+  gl.uniform3f(U.uDirVec, Math.sin(az) * Math.cos(el), Math.sin(el), Math.cos(az) * Math.cos(el));
+
+  gl.uniform1i(U.uLightCount, count);
+  gl.uniform3fv(U.uLightPos, _posArr);
+  gl.uniform3fv(U.uLightColor, _colArr);
+  gl.uniform1fv(U.uLightInt, _intArr);
+  gl.uniform1fv(U.uLightRad, _radArr);
+  gl.uniform1iv(U.uLightType, _typeArr);
+  gl.uniform2fv(U.uLightDir, _dirArr);
+  gl.uniform1fv(U.uLightCone, _coneArr);
+
+  gl.uniform1f(U.uSpecStrength, state.pbr.specStrength);
+  gl.uniform1f(U.uDepthStrength, state.pbr.depthStrength);
+  gl.uniform1f(U.uRimStrength, state.pbr.rimStrength);
+  gl.uniform1f(U.uFogStrength, state.pbr.fogStrength);
+  gl.uniform3fv(U.uFogColor, hexToLinear(state.pbr.fogColor));
+  if (U.uFlipY) gl.uniform1i(U.uFlipY, state.pbr.flipY ? 1 : 0);
+  if (U.uToonStrength) gl.uniform1f(U.uToonStrength, state.pbr.spriteToon);
+
+  gl.uniform1f(U.uSkyTintStrength, state.sky.tintStrength);
+  if (U.uSkyTop) gl.uniform3fv(U.uSkyTop, hexToLinear(state.sky.top));
+  if (U.uSkyMid) gl.uniform3fv(U.uSkyMid, hexToLinear(state.sky.mid));
+  gl.uniform3fv(U.uSkyHorizon, hexToLinear(state.sky.horizon));
+  gl.uniform2f(U.uSunPos, state.sky.sunX, state.sky.sunY);
+
+  if (U.uTime) gl.uniform1f(U.uTime, t);
+  if (U.uRipples) gl.uniform1f(U.uRipples, (state.fx.ripples ?? 0.45) * (state.fx.particleType === 'rain' ? 1.5 : 1.0));
+}
+
+function drawScenePass(targetFbo, w, h, viewModeOverride, t, parallaxScale = 1) {
+  ensureBakedBack();
+
+  gl.bindFramebuffer(gl.FRAMEBUFFER, targetFbo);
+  gl.viewport(0, 0, w, h);
+  gl.clearColor(0, 0, 0, 1);
+  gl.clear(gl.COLOR_BUFFER_BIT);
+  gl.bindVertexArray(quadVao);
+
+  const pStr = state.fx.parallax * 0.018 * parallaxScale;
+  const pOffX = mouseNorm.x * pStr;
+  const pOffY = mouseNorm.y * pStr;
   const az = (state.dirLight.azimuth * Math.PI) / 180;
   const el = (state.dirLight.elevation * Math.PI) / 180;
-  gl.uniform3f(U.uDirVec, Math.sin(az) * Math.cos(el), Math.sin(el), Math.cos(az) * Math.cos(el));
 
   let count = 0;
   for (const l of state.lights) {
@@ -1198,91 +1320,61 @@ function drawScenePass(targetFbo, w, h, viewModeOverride, t, parallaxScale = 1) 
     count++;
   }
 
-  gl.uniform1i(U.uLightCount, count);
-  gl.uniform3fv(U.uLightPos, _posArr);
-  gl.uniform3fv(U.uLightColor, _colArr);
-  gl.uniform1fv(U.uLightInt, _intArr);
-  gl.uniform1fv(U.uLightRad, _radArr);
-  gl.uniform1iv(U.uLightType, _typeArr);
-  gl.uniform2fv(U.uLightDir, _dirArr);
-  gl.uniform1fv(U.uLightCone, _coneArr);
-
-  gl.uniform1f(U.uSpecStrength, state.pbr.specStrength);
-  gl.uniform1f(U.uDepthStrength, state.pbr.depthStrength);
-  gl.uniform1f(U.uRimStrength, state.pbr.rimStrength);
-  gl.uniform1f(U.uFogStrength, state.pbr.fogStrength);
-  gl.uniform3fv(U.uFogColor, hexToLinear(state.pbr.fogColor));
-  gl.uniform1i(U.uFlipY, state.pbr.flipY ? 1 : 0);
-  gl.uniform1f(U.uPaintBump, state.pbr.paintBump);
-  gl.uniform1f(U.uToonStrength, state.pbr.spriteToon);
-
-  gl.uniform1f(U.uSkyTintStrength, state.sky.tintStrength);
-  gl.uniform3fv(U.uSkyTop, hexToLinear(state.sky.top));
-  gl.uniform3fv(U.uSkyMid, hexToLinear(state.sky.mid));
-  gl.uniform3fv(U.uSkyHorizon, hexToLinear(state.sky.horizon));
-  gl.uniform2f(U.uSunPos, state.sky.sunX, state.sky.sunY);
-
-  gl.uniform1f(U.uTime, t);
-  gl.uniform1f(U.uSsao, state.fx.ssao ?? 0.35);
-  gl.uniform1f(U.uContactShadow, state.fx.contactShadow ?? 0.55);
-  const mainSp = getSelectedSprite();
-  gl.uniform2f(U.uSpriteFoot, mainSp ? mainSp.x : 0.5, mainSp ? Math.min(0.98, mainSp.y + mainSp.scale * 0.45) : 0.92);
-  gl.uniform1f(U.uRipples, (state.fx.ripples ?? 0.45) * (state.fx.particleType === 'rain' ? 1.5 : 1.0));
-  gl.uniform1f(U.uWindowGlow, state.fx.windowGlow ?? 0.4);
-  gl.uniform3fv(U.uWindowColor, hexToLinear(state.fx.windowColor || '#ffb866'));
-  gl.uniform1f(U.uBreathing, state.fx.breathing ?? 0.4);
-  gl.uniform1i(U.uFlipX, 0);
-  gl.uniform1i(U.uIsReflection, 0);
-  gl.uniform1f(U.uPuddleRefl, state.fx.puddleRefl ?? 0.4);
-  gl.uniform1f(U.uDriftFog, state.fx.driftFog ?? 0.35);
-  gl.uniform1f(U.uSss, state.fx.sss ?? 0.45);
-
-  // Pass 1: Background
+  // Pass 1: Background (specialized lean backProg + pre-baked Normal/AO texture!)
   gl.disable(gl.BLEND);
-  bindTextureSet(textures.back);
-  gl.uniform1i(U.uIsSprite, 0);
-  gl.uniform1f(U.uOrigBlend, state.pbr.backOrigBlend);
-  gl.uniform1f(U.uNormalStrength, state.pbr.backNormalStrength);
-  gl.uniform4f(U.uRect, 0, 0, 1, 1);
+  gl.useProgram(backProg);
+  uploadSharedSceneUniforms(UB, viewModeOverride, t, count, az, el, pOffX, pOffY);
+  const mainSp = getSelectedSprite();
+  gl.uniform1f(UB.uContactShadow, state.fx.contactShadow ?? 0.55);
+  gl.uniform2f(UB.uSpriteFoot, mainSp ? mainSp.x : 0.5, mainSp ? Math.min(0.98, mainSp.y + mainSp.scale * 0.45) : 0.92);
+  gl.uniform1f(UB.uWindowGlow, state.fx.windowGlow ?? 0.4);
+  gl.uniform3fv(UB.uWindowColor, hexToLinear(state.fx.windowColor || '#ffb866'));
+  gl.uniform1f(UB.uDriftFog, state.fx.driftFog ?? 0.35);
+  gl.uniform1f(UB.uOrigBlend, state.pbr.backOrigBlend);
+
+  gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, textures.back.albedo);
+  gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, viewModeOverride === 2 ? textures.back.normal : bakeTex);
+  gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_2D, textures.back.packed);
+  gl.activeTexture(gl.TEXTURE3); gl.bindTexture(gl.TEXTURE_2D, textures.back.original);
+  gl.uniform4f(UB.uRect, 0, 0, 1, 1);
   gl.drawArrays(gl.TRIANGLES, 0, 6);
 
-  // Pass 1b: Sprite Reflections in Wet Puddles
+  // Pass 1b & 2: Sprites (specialized lean spriteProg!)
   const visibleSprites = (state.sprites || []).filter((s) => s.visible).sort((a, b) => a.z - b.z);
-  if (visibleSprites.length > 0 && (state.fx.puddleRefl ?? 0.4) > 0.01 && viewModeOverride === 0) {
-    gl.enable(gl.BLEND);
-    gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
-    gl.uniform1i(U.uIsSprite, 1);
-    gl.uniform1i(U.uIsReflection, 1);
-    gl.uniform1f(U.uOrigBlend, state.pbr.spriteOrigBlend);
-    gl.uniform1f(U.uNormalStrength, state.pbr.spriteNormalStrength);
-    for (const sp of visibleSprites) {
-      const custom = spriteCustomTextures[sp.id] || {};
-      bindTextureSet({ ...textures.sprite, ...custom });
-      gl.uniform1f(U.uSpriteZ, sp.z);
-      gl.uniform1i(U.uFlipX, sp.flipX ? 1 : 0);
-      const spShift = (sp.z - 0.35) * 1.4;
-      const sr = getSpriteRect(sp, -pOffX * spShift, -pOffY * spShift);
-      gl.uniform4f(U.uRect, sr[0], sr[1] + sr[3] * 0.94, sr[2], sr[3] * 0.55);
-      gl.drawArrays(gl.TRIANGLES, 0, 6);
-    }
-    gl.uniform1i(U.uIsReflection, 0);
-  }
-
-  // Pass 2: Sprites (sorted back-to-front by Z, each with optional custom textures & Flip X)
   if (visibleSprites.length > 0) {
     gl.enable(gl.BLEND);
     gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
-    gl.uniform1i(U.uIsSprite, 1);
-    gl.uniform1f(U.uOrigBlend, state.pbr.spriteOrigBlend);
-    gl.uniform1f(U.uNormalStrength, state.pbr.spriteNormalStrength);
+    gl.useProgram(spriteProg);
+    uploadSharedSceneUniforms(US, viewModeOverride, t, count, az, el, pOffX, pOffY);
+    gl.uniform1f(US.uOrigBlend, state.pbr.spriteOrigBlend);
+    gl.uniform1f(US.uNormalStrength, state.pbr.spriteNormalStrength);
+    gl.uniform1f(US.uBreathing, state.fx.breathing ?? 0.4);
+    gl.uniform1f(US.uPuddleRefl, state.fx.puddleRefl ?? 0.4);
+    gl.uniform1f(US.uSss, state.fx.sss ?? 0.45);
+
+    if ((state.fx.puddleRefl ?? 0.4) > 0.01 && viewModeOverride === 0) {
+      gl.uniform1i(US.uIsReflection, 1);
+      for (const sp of visibleSprites) {
+        const custom = spriteCustomTextures[sp.id] || {};
+        bindTextureSet({ ...textures.sprite, ...custom });
+        gl.uniform1f(US.uSpriteZ, sp.z);
+        gl.uniform1i(US.uFlipX, sp.flipX ? 1 : 0);
+        const spShift = (sp.z - 0.35) * 1.4;
+        const sr = getSpriteRect(sp, -pOffX * spShift, -pOffY * spShift);
+        gl.uniform4f(US.uRect, sr[0], sr[1] + sr[3] * 0.94, sr[2], sr[3] * 0.55);
+        gl.drawArrays(gl.TRIANGLES, 0, 6);
+      }
+      gl.uniform1i(US.uIsReflection, 0);
+    }
+
     for (const sp of visibleSprites) {
       const custom = spriteCustomTextures[sp.id] || {};
       bindTextureSet({ ...textures.sprite, ...custom });
-      gl.uniform1f(U.uSpriteZ, sp.z);
-      gl.uniform1i(U.uFlipX, sp.flipX ? 1 : 0);
+      gl.uniform1f(US.uSpriteZ, sp.z);
+      gl.uniform1i(US.uFlipX, sp.flipX ? 1 : 0);
       const spShift = (sp.z - 0.35) * 1.4;
       const sr = getSpriteRect(sp, -pOffX * spShift, -pOffY * spShift);
-      gl.uniform4f(U.uRect, sr[0], sr[1], sr[2], sr[3]);
+      gl.uniform4f(US.uRect, sr[0], sr[1], sr[2], sr[3]);
       gl.drawArrays(gl.TRIANGLES, 0, 6);
     }
   }
@@ -1530,7 +1622,7 @@ function toggleRecordWebM() {
   btn.classList.add('active');
 }
 
-// ---------------- Instant 1:1 Screen Capture (WYSIWYG, no re-render) ----------------
+// ---------------- Instant 1:1 Screen Capture (WYSIWYG, works with preserveDrawingBuffer: false) ----------------
 function captureScreen1x() {
   if (loadedCount < totalTextures) return;
   const sx = Math.floor(sceneRect.x * sceneRect.dpr);
@@ -1539,12 +1631,19 @@ function captureScreen1x() {
   const sh = Math.floor(sceneRect.h * sceneRect.dpr);
   if (sw <= 0 || sh <= 0) return;
 
+  const now = performance.now() * 0.001;
+  const vy = Math.floor((glCanvas.height / sceneRect.dpr - (sceneRect.y + sceneRect.h)) * sceneRect.dpr);
+  ensureFbos(sw, sh);
+  drawScenePass(sceneFbo, sw, sh, state.viewMode, now, 1);
+  drawPostPass(sx, vy, sw, sh, false);
+  gl.finish();
+
   const out = document.createElement('canvas');
   out.width = sw;
   out.height = sh;
   const ctx = out.getContext('2d');
   ctx.drawImage(glCanvas, sx, sy, sw, sh, 0, 0, sw, sh);
-  drawParticles(ctx, performance.now() * 0.001, { x: 0, y: 0, w: sw, h: sh }, sceneRect.dpr, false);
+  drawParticles(ctx, now, { x: 0, y: 0, w: sw, h: sh }, sceneRect.dpr, false);
 
   out.toBlob((blob) => {
     const a = document.createElement('a');
@@ -1915,6 +2014,7 @@ function replaceTextureFromFile(group, key, file) {
       if (isPackedCh) {
         if (textures.back.packed) gl.deleteTexture(textures.back.packed);
         textures.back.packed = buildPackedTexture(sourceImages.back.roughness, sourceImages.back.specular, sourceImages.back.depth);
+      lastBakeKey = '';
       } else {
         if (textures.back[key]) gl.deleteTexture(textures.back[key]);
         textures.back[key] = createTexFromImage(img);
