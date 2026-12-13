@@ -253,6 +253,8 @@ uniform float uRipples;
 uniform float uDriftFog;
 uniform vec3 uFogColor;
 uniform vec3 uSkyHorizon;
+uniform float uSkyTintStrength;
+uniform float uAmbInt;
 out vec4 fragColor;
 
 void main() {
@@ -284,13 +286,15 @@ void main() {
 
   vec3 color = texture(uStaticBack, sUv).rgb;
 
-  // Live drifting volumetric fog
+  // Live drifting volumetric fog (respects scene darkness & skyTintStrength — never washes out dark scenes!)
   if (uDriftFog > 0.005 && depthSamp > 0.04 && depthSamp < 0.72) {
     vec2 fUv = imgUv * vec2(3.5, 5.0);
     float w1 = sin(fUv.x * 2.1 + uTime * 0.25 + sin(fUv.y * 1.8 - uTime * 0.15));
     float w2 = cos(fUv.x * 4.3 - uTime * 0.18 + cos(fUv.y * 3.1 + uTime * 0.12));
-    float mist = smoothstep(-0.3, 1.2, (w1 + w2) * 0.5) * smoothstep(0.72, 0.15, depthSamp) * smoothstep(0.32, 0.85, imgUv.y);
-    color = mix(color, mix(uFogColor, uSkyHorizon, 0.35), mist * uDriftFog * 0.55);
+    float wisp = smoothstep(-0.1, 1.1, (w1 + w2) * 0.5);
+    float mist = wisp * wisp * smoothstep(0.72, 0.18, depthSamp) * smoothstep(0.35, 0.85, imgUv.y);
+    vec3 mistCol = mix(uFogColor, uSkyHorizon, 0.22 * uSkyTintStrength) * clamp(0.35 + uAmbInt * 0.9, 0.25, 1.0);
+    color = mix(color, mistCol, mist * uDriftFog * 0.42);
   }
 
   fragColor = vec4(color, 1.0);
@@ -320,11 +324,17 @@ void main() {
   N.xy *= uNormalStrength;
 
   if (uPaintBump > 0.001 && depthSamp > 0.04) {
-    vec2 px = vec2(1.0 / 2720.0, 1.0 / 1530.0) * 1.6;
+    vec2 px = vec2(1.0 / 2720.0, 1.0 / 1530.0) * 1.5;
+    float dR = texture(uPacked, clamp(uv + vec2(px.x, 0.0), 0.001, 0.999)).b;
+    float dD = texture(uPacked, clamp(uv + vec2(0.0, px.y), 0.001, 0.999)).b;
+    // Skip depth silhouette edges (e.g. dark tree branches against bright sky) so branch edges never get shiny spikes!
+    float edgeSafeX = 1.0 - smoothstep(0.02, 0.07, abs(depthSamp - dR));
+    float edgeSafeY = 1.0 - smoothstep(0.02, 0.07, abs(depthSamp - dD));
     float hC = luma(texture(uOriginal, uv).rgb);
     float hR = luma(texture(uOriginal, uv + vec2(px.x, 0.0)).rgb);
     float hD = luma(texture(uOriginal, uv + vec2(0.0, px.y)).rgb);
-    N.xy += vec2(hC - hR, hD - hC) * (uPaintBump * 2.8);
+    vec2 grad = clamp(vec2((hC - hR) * edgeSafeX, (hD - hC) * edgeSafeY), vec2(-0.22), vec2(0.22));
+    N.xy += grad * (uPaintBump * 2.2);
   }
   N = normalize(N);
 
@@ -672,7 +682,9 @@ void main() {
 #else
     if (uRimStrength > 0.001) {
       float behind = clamp(0.45 - L.z, 0.0, 1.0);
-      color += lColInt * (fresnelRim * behind * uRimStrength * 0.45);
+      // Keep matte foliage/branch edges natural (scale rim by smoothness/specular)
+      float rimFade = 0.20 * (1.0 - roughness * 0.65);
+      color += lColInt * (fresnelRim * behind * uRimStrength * rimFade);
     }
 #endif
   }
@@ -713,8 +725,10 @@ void main() {
     vec2 fUv = vSceneUv * vec2(3.5, 5.0);
     float w1 = sin(fUv.x * 2.1 + uTime * 0.25 + sin(fUv.y * 1.8 - uTime * 0.15));
     float w2 = cos(fUv.x * 4.3 - uTime * 0.18 + cos(fUv.y * 3.1 + uTime * 0.12));
-    float mist = smoothstep(-0.3, 1.2, (w1 + w2) * 0.5) * smoothstep(0.72, 0.15, depthSamp) * smoothstep(0.32, 0.85, vSceneUv.y);
-    color = mix(color, mix(uFogColor, uSkyHorizon, 0.35), mist * uDriftFog * 0.55);
+    float wisp = smoothstep(-0.1, 1.1, (w1 + w2) * 0.5);
+    float mist = wisp * wisp * smoothstep(0.72, 0.18, depthSamp) * smoothstep(0.35, 0.85, vSceneUv.y);
+    vec3 mistCol = mix(uFogColor, uSkyHorizon, 0.22 * uSkyTintStrength) * clamp(0.35 + uAmbInt * 0.9, 0.25, 1.0);
+    color = mix(color, mistCol, mist * uDriftFog * 0.42);
   }
 
   if (uSkyTintStrength > 0.01) {
@@ -1007,7 +1021,7 @@ gl.uniform1i(B.uOriginal, 2);
 
 // Back dynamic composite uniforms (0.5ms cached background pass)
 const BC = {};
-['uStaticBack', 'uPacked', 'uBakedNormal', 'uParallaxOffset', 'uTime', 'uRipples', 'uDriftFog', 'uFogColor', 'uSkyHorizon']
+['uStaticBack', 'uPacked', 'uBakedNormal', 'uParallaxOffset', 'uTime', 'uRipples', 'uDriftFog', 'uFogColor', 'uSkyHorizon', 'uSkyTintStrength', 'uAmbInt']
   .forEach((n) => (BC[n] = gl.getUniformLocation(backCompProg, n)));
 gl.useProgram(backCompProg);
 gl.uniform1i(BC.uStaticBack, 0);
@@ -1445,6 +1459,8 @@ function drawScenePass(targetFbo, w, h, viewModeOverride, t, parallaxScale = 1) 
     gl.uniform1f(BC.uDriftFog, state.fx.driftFog ?? 0.35);
     gl.uniform3fv(BC.uFogColor, hexToLinear(state.pbr.fogColor));
     gl.uniform3fv(BC.uSkyHorizon, hexToLinear(state.sky.horizon));
+    gl.uniform1f(BC.uSkyTintStrength, state.sky.tintStrength);
+    gl.uniform1f(BC.uAmbInt, state.ambient.intensity);
     gl.drawArrays(gl.TRIANGLES, 0, 6);
   } else {
     // Direct live background render (used during debug views, compare pass, day cycle, or flickering lights)
