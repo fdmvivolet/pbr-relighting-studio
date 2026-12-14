@@ -18,6 +18,7 @@
           <span>VN Light-Probe Studio</span>
         </div>
         <div class="hud-actions">
+          <button id="btn-raw" class="btn" title="Сравнить: голый фон + голый спрайт (или удерживай Пробел)">👁 Без света</button>
           <button id="btn-screen" class="btn primary" title="Скрин 1:1 (клавиша S)">📸 Скрин 1:1</button>
           <button id="btn-add-light" class="btn">+ Свет</button>
           <button id="btn-gizmos" class="btn active">Маркеры: ВКЛ</button>
@@ -85,6 +86,7 @@
             <div class="slider-head"><label>Мягкий Bloom (свечение)</label><span id="val-bloom">0.25</span></div>
             <input type="range" id="bloom" min="0" max="1.2" step="0.02" value="0.25" />
           </div>
+          <div class="control-row"><label>ACES тонемаппинг (кино)</label><input type="checkbox" id="use-aces" /></div>
         </section>
 
         <!-- Additive Dynamic Lights -->

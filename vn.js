@@ -35,7 +35,7 @@ function createDefaultState() {
     bgKey: 'room',
     showGizmos: true,
     dragSpriteMode: true,
-    probe: { strength: 1.0, dir: 1.15, exposure: 1.10, bloom: 0.25 },
+    probe: { strength: 1.0, dir: 1.15, exposure: 1.10, bloom: 0.25, aces: false },
     lights: [
       { id: 1, enabled: true, type: 'point', x: 0.78, y: 0.56, z: 0.55, color: '#ffaa55', intensity: 1.8, bgGlow: 0.35, radius: 0.55, bgRadius: 0.35, angle: 90, cone: 55, flicker: 0.12, diffusion: 0.0 },
     ],
@@ -118,19 +118,17 @@ uniform float uLightDiff[MAX_LIGHTS];
 uniform int uLightType[MAX_LIGHTS];
 uniform vec2 uLightDir[MAX_LIGHTS];
 uniform float uLightCone[MAX_LIGHTS];
-uniform float uSpriteBlur;
-uniform float uSpriteDim;
-uniform float uDiffScale;
-uniform float uBaseLod;
 
 uniform float uContactShadow;
 uniform int uFootCount;
 uniform vec2 uSpriteFeet[4];
+uniform int uRawMode;
 
 out vec4 fragColor;
 
 void main() {
   vec3 col = pow(max(texture(uBgTex, vTexUv).rgb, vec3(0.0)), vec3(2.2));
+  if (uRawMode == 1) { fragColor = vec4(col, 1.0); return; }
 
   if (uContactShadow > 0.01) {
     float gMask = smoothstep(0.50, 0.72, vSceneUv.y);
@@ -209,6 +207,7 @@ uniform float uSpriteBlur;
 uniform float uSpriteDim;
 uniform float uDiffScale;
 uniform float uBaseLod;
+uniform int uRawMode;
 
 out vec4 fragColor;
 
@@ -237,6 +236,12 @@ float sampleSilhouetteRim(vec2 uv, vec2 dir) {
 void main() {
   vec2 uv = vTexUv;
   if (uFlipX == 1) uv.x = 1.0 - uv.x;
+  if (uRawMode == 1) {
+    vec4 orig = textureLod(uOriginal, uv, uBaseLod);
+    if (orig.a < 0.03) discard;
+    fragColor = vec4(toLinear(orig.rgb), orig.a);
+    return;
+  }
   if (uBreathing > 0.005) {
     uv.y += sin(uTime * 2.1) * 0.0055 * uBreathing * smoothstep(0.95, 0.25, uv.y);
     uv.x += sin(uTime * 1.4 + uv.y * 5.0) * 0.0028 * uBreathing * smoothstep(0.2, 0.85, uv.y);
@@ -441,11 +446,19 @@ precision highp float;
 in vec2 vUv;
 uniform sampler2D uScene;
 uniform sampler2D uBloomTex;
+uniform int uRawMode;
+uniform int uUseAces;
 out vec4 fragColor;
 vec3 aces(vec3 x) { return clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), 0.0, 1.0); }
 void main() {
-  vec3 col = texture(uScene, vUv).rgb + texture(uBloomTex, vUv).rgb;
-  col = pow(aces(col), vec3(1.0 / 2.2));
+  vec3 col = texture(uScene, vUv).rgb;
+  if (uRawMode == 1) {
+    fragColor = vec4(pow(clamp(col, 0.0, 1.0), vec3(1.0 / 2.2)), 1.0);
+    return;
+  }
+  col += texture(uBloomTex, vUv).rgb;
+  col = (uUseAces == 1) ? aces(col) : clamp(col, 0.0, 1.0);
+  col = pow(col, vec3(1.0 / 2.2));
   fragColor = vec4(col, 1.0);
 }
 `;
@@ -486,14 +499,14 @@ gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 16,
 gl.enableVertexAttribArray(1); gl.vertexAttribPointer(1, 2, gl.FLOAT, false, 16, 8);
 
 const UB = {};
-['uRect', 'uUvRect', 'uBgTex', 'uAspect', 'uLightCount', 'uLightPos', 'uLightColor', 'uLightBg', 'uLightRad', 'uLightType', 'uLightDir', 'uLightCone', 'uContactShadow', 'uFootCount', 'uSpriteFeet']
+['uRect', 'uUvRect', 'uBgTex', 'uAspect', 'uLightCount', 'uLightPos', 'uLightColor', 'uLightBg', 'uLightRad', 'uLightType', 'uLightDir', 'uLightCone', 'uContactShadow', 'uFootCount', 'uSpriteFeet', 'uRawMode']
   .forEach((n) => (UB[n] = gl.getUniformLocation(bgProg, n)));
 gl.useProgram(bgProg); gl.uniform1i(UB.uBgTex, 0);
 
 const US = {};
 ['uRect', 'uUvRect', 'uAlbedo', 'uOriginal', 'uNormal', 'uPacked', 'uProbeTex', 'uAspect', 'uSpriteZ', 'uTime', 'uFlipX', 'uBreathing',
   'uOrigBlend', 'uNormalStrength', 'uNormalSoft', 'uSpecStrength', 'uSss', 'uToon', 'uRim', 'uLightWrap', 'uShadowTint', 'uProbeStrength', 'uProbeDir', 'uProbeExposure',
-  'uLightCount', 'uLightPos', 'uLightColor', 'uLightInt', 'uLightRad', 'uLightDiff', 'uLightType', 'uLightDir', 'uLightCone', 'uSpriteBlur', 'uSpriteDim', 'uDiffScale', 'uBaseLod']
+  'uLightCount', 'uLightPos', 'uLightColor', 'uLightInt', 'uLightRad', 'uLightDiff', 'uLightType', 'uLightDir', 'uLightCone', 'uSpriteBlur', 'uSpriteDim', 'uDiffScale', 'uBaseLod', 'uRawMode']
   .forEach((n) => (US[n] = gl.getUniformLocation(spriteProg, n)));
 gl.useProgram(spriteProg);
 gl.uniform1i(US.uAlbedo, 0); gl.uniform1i(US.uOriginal, 1); gl.uniform1i(US.uNormal, 2); gl.uniform1i(US.uPacked, 3); gl.uniform1i(US.uProbeTex, 4);
@@ -504,7 +517,7 @@ gl.useProgram(brightProg); gl.uniform1i(UBr.uSrc, 0);
 const UBl = { uSrc: gl.getUniformLocation(blurProg, 'uSrc'), uDir: gl.getUniformLocation(blurProg, 'uDir') };
 gl.useProgram(blurProg); gl.uniform1i(UBl.uSrc, 0);
 
-const UP = { uScene: gl.getUniformLocation(postProg, 'uScene'), uBloomTex: gl.getUniformLocation(postProg, 'uBloomTex') };
+const UP = { uScene: gl.getUniformLocation(postProg, 'uScene'), uBloomTex: gl.getUniformLocation(postProg, 'uBloomTex'), uRawMode: gl.getUniformLocation(postProg, 'uRawMode'), uUseAces: gl.getUniformLocation(postProg, 'uUseAces') };
 gl.useProgram(postProg); gl.uniform1i(UP.uScene, 0); gl.uniform1i(UP.uBloomTex, 1);
 
 const blackTex = gl.createTexture();
@@ -662,6 +675,7 @@ const _con = new Float32Array(MAX_LIGHTS);
 const _feet = new Float32Array(8);
 const spriteFocusMap = new Map();
 let lastFrameTime = 0;
+let rawCompare = false;
 
 function hexToLin(hex, out, off) {
   const n = parseInt(hex.slice(1), 16);
@@ -733,6 +747,7 @@ function drawFrame(t) {
   gl.uniform1f(UB.uContactShadow, state.style.shadow);
   gl.uniform1i(UB.uFootCount, Math.min(sortedSprites.length, 4));
   gl.uniform2fv(UB.uSpriteFeet, _feet);
+  gl.uniform1i(UB.uRawMode, rawCompare ? 1 : 0);
   gl.drawArrays(gl.TRIANGLES, 0, 6);
 
   // Pass 2: Sprites (sorted back-to-front by Z)
@@ -759,6 +774,7 @@ function drawFrame(t) {
   gl.uniform3fv(US.uLightPos, _pos); gl.uniform3fv(US.uLightColor, _col);
   gl.uniform1fv(US.uLightInt, _int); gl.uniform1fv(US.uLightRad, _rad); gl.uniform1fv(US.uLightDiff, _diff);
   gl.uniform1iv(US.uLightType, _typ); gl.uniform2fv(US.uLightDir, _dir); gl.uniform1fv(US.uLightCone, _con);
+  gl.uniform1i(US.uRawMode, rawCompare ? 1 : 0);
 
   const dt = lastFrameTime > 0 ? Math.min(0.1, Math.max(0.001, t - lastFrameTime)) : 0.016;
   lastFrameTime = t;
@@ -796,7 +812,7 @@ function drawFrame(t) {
 
   // Pass 3: Optional Soft 640x360 Bloom + ACES Post
   gl.disable(gl.BLEND);
-  const useBloom = state.probe.bloom > 0.005;
+  const useBloom = !rawCompare && state.probe.bloom > 0.005;
   if (useBloom) {
     gl.viewport(0, 0, BL_W, BL_H);
     gl.bindFramebuffer(gl.FRAMEBUFFER, bloomFbo);
@@ -822,6 +838,8 @@ function drawFrame(t) {
   gl.useProgram(postProg);
   gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, sceneTex);
   gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, useBloom ? bloomTex : blackTex);
+  gl.uniform1i(UP.uRawMode, rawCompare ? 1 : 0);
+  gl.uniform1i(UP.uUseAces, state.probe.aces ? 1 : 0);
   gl.drawArrays(gl.TRIANGLES, 0, 6);
 }
 
@@ -1077,6 +1095,8 @@ $('l-flicker').addEventListener('input', (e) => { const s = getSelLight(); if (s
 $('l-diff').addEventListener('input', (e) => { const s = getSelLight(); if (s) { s.diffusion = +e.target.value; $('val-l-diff').textContent = s.diffusion.toFixed(2); scheduleSave(); } });
 $('btn-del-light').addEventListener('click', () => { state.lights = state.lights.filter((l) => l.id !== state.selectedLightId); state.selectedLightId = state.lights[0]?.id ?? null; syncLightsUI(); scheduleSave(); });
 
+$('use-aces').addEventListener('change', (e) => { state.probe.aces = e.target.checked; scheduleSave(); });
+$('btn-raw').addEventListener('click', (e) => { rawCompare = !rawCompare; e.target.classList.toggle('active', rawCompare); });
 $('btn-screen').addEventListener('click', captureScreen);
 $('btn-add-light').addEventListener('click', () => addLight(0.5, 0.5));
 $('btn-add-light-side').addEventListener('click', () => addLight(0.5, 0.5));
@@ -1135,11 +1155,13 @@ function syncAllUI() {
   $('btn-gizmos').textContent = `Маркеры: ${state.showGizmos ? 'ВКЛ' : 'ВЫКЛ'}`;
   $('btn-gizmos').classList.toggle('active', state.showGizmos);
   $('btn-drag-sprite').classList.toggle('active', state.dragSpriteMode);
+  $('use-aces').checked = !!state.probe.aces;
 }
 
 let uiHidden = false;
 window.addEventListener('keydown', (e) => {
   if (e.target.tagName === 'INPUT' || e.target.tagName === 'SELECT') return;
+  if (e.code === 'Space') { e.preventDefault(); if (!rawCompare) { rawCompare = true; $('btn-raw').classList.add('active'); } return; }
   const k = e.key.toLowerCase();
   if (k === 'h' || k === 'р') {
     uiHidden = !uiHidden;
@@ -1148,6 +1170,11 @@ window.addEventListener('keydown', (e) => {
     $('hud-bottom').classList.toggle('hidden', uiHidden);
     resize();
   } else if (k === 's' || k === 'ы') captureScreen();
+});
+window.addEventListener('keyup', (e) => {
+  if (e.code === 'Space' && e.target.tagName !== 'INPUT' && e.target.tagName !== 'SELECT') {
+    rawCompare = false; $('btn-raw').classList.remove('active');
+  }
 });
 
 // Boot
