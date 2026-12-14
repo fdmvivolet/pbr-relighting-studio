@@ -1,0 +1,241 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>VN Light-Probe Studio</title>
+  <link rel="stylesheet" href="vn.css" />
+</head>
+<body>
+  <div id="app">
+    <main id="viewport-wrap">
+      <canvas id="gl-canvas"></canvas>
+      <canvas id="overlay-canvas"></canvas>
+
+      <div id="hud-top">
+        <div class="hud-pill">
+          <span class="dot"></span>
+          <span>VN Light-Probe Studio</span>
+        </div>
+        <div class="hud-actions">
+          <button id="btn-screen" class="btn primary" title="Скрин 1:1 (клавиша S)">📸 Скрин 1:1</button>
+          <button id="btn-add-light" class="btn">+ Свет</button>
+          <button id="btn-gizmos" class="btn active">Маркеры: ВКЛ</button>
+          <button id="btn-drag-sprite" class="btn active">Двигать спрайт</button>
+        </div>
+      </div>
+
+      <div id="hud-bottom">
+        <div class="hint">
+          <b>Тащи спрайт</b> по комнате — свет подстроится сам • <b>Колесо</b> — масштаб/Z • <b>ПКМ</b> — добавить свет • <b>H</b> — скрыть UI • <b>Drag &amp; Drop</b> любого фона
+        </div>
+        <div id="bg-bar">
+          <button class="chip active" data-bg="room">Комната 19в.</button>
+          <button class="chip" data-bg="back1">Улица 1</button>
+          <button class="chip" data-bg="back2">Улица 2</button>
+          <button class="chip" data-bg="back3">Зима</button>
+        </div>
+      </div>
+
+      <div id="drop-overlay" class="hidden">
+        <div class="drop-box">
+          <h2>Отпустите картинку фона</h2>
+          <p>Любой JPG / PNG — спрайты автоматически подстроятся под его освещение</p>
+        </div>
+      </div>
+
+      <div id="loading-screen">
+        <div class="spinner"></div>
+        <p id="loading-text">Загрузка сцены...</p>
+      </div>
+    </main>
+
+    <aside id="sidebar">
+      <div class="sidebar-header">
+        <h2>VN Light-Probe</h2>
+        <div style="display:flex;gap:5px;">
+          <button id="btn-export-json" class="btn small" title="Сохранить сцену в JSON">Экспорт</button>
+          <button id="btn-import-json" class="btn small" title="Загрузить сцену из JSON">Импорт</button>
+          <button id="btn-reset" class="btn small danger">Сброс</button>
+          <input type="file" id="file-import-json" accept=".json" class="hidden" />
+        </div>
+      </div>
+
+      <div class="sidebar-scroll">
+        <!-- 2D Light Probe -->
+        <section class="panel">
+          <h3>Авто-свет из фона (Light Probe)</h3>
+          <div class="probe-preview-wrap">
+            <canvas id="probe-canvas" width="64" height="36"></canvas>
+            <div class="probe-desc">Размытая карта света комнаты — сэмплируется вокруг каждого персонажа</div>
+          </div>
+          <div class="slider-row">
+            <div class="slider-head"><label>Сила авто-вписывания</label><span id="val-probe-str">1.00</span></div>
+            <input type="range" id="probe-str" min="0" max="1.6" step="0.02" value="1.00" />
+          </div>
+          <div class="slider-row">
+            <div class="slider-head"><label>Направленность по Normal</label><span id="val-probe-dir">1.15</span></div>
+            <input type="range" id="probe-dir" min="0" max="2.5" step="0.05" value="1.15" />
+          </div>
+          <div class="slider-row">
+            <div class="slider-head"><label>Яркость адаптации</label><span id="val-probe-exp">1.10</span></div>
+            <input type="range" id="probe-exp" min="0.4" max="2.0" step="0.02" value="1.10" />
+          </div>
+          <div class="slider-row">
+            <div class="slider-head"><label>Мягкий Bloom (свечение)</label><span id="val-bloom">0.25</span></div>
+            <input type="range" id="bloom" min="0" max="1.2" step="0.02" value="0.25" />
+          </div>
+        </section>
+
+        <!-- Additive Dynamic Lights -->
+        <section class="panel">
+          <div class="panel-head">
+            <h3>Добавочный свет (<span id="light-count">1</span>/6)</h3>
+            <button id="btn-add-light-side" class="btn small primary">+</button>
+          </div>
+          <div id="lights-list"></div>
+          <div id="sel-light-box" class="hidden">
+            <div class="sub-head">
+              <span id="sel-light-title">Свет #1</span>
+              <button id="btn-del-light" class="btn small danger">Удалить</button>
+            </div>
+            <div class="control-row"><label>Включён</label><input type="checkbox" id="l-enabled" checked /></div>
+            <div class="control-row">
+              <label>Тип света</label>
+              <select id="l-type">
+                <option value="point">Точечный (Point)</option>
+                <option value="spot">Прожектор (Spot)</option>
+              </select>
+            </div>
+            <div class="control-row"><label>Цвет</label><input type="color" id="l-color" value="#ffaa55" /></div>
+            <div class="slider-row">
+              <div class="slider-head"><label>Яркость на спрайт</label><span id="val-l-int">1.80</span></div>
+              <input type="range" id="l-int" min="0" max="6" step="0.05" value="1.8" />
+            </div>
+            <div class="slider-row">
+              <div class="slider-head"><label>Свечение на фоне (+)</label><span id="val-l-bg">0.35</span></div>
+              <input type="range" id="l-bg" min="0" max="1.5" step="0.02" value="0.35" />
+            </div>
+            <div class="slider-row">
+              <div class="slider-head"><label>Радиус на спрайт</label><span id="val-l-rad">0.55</span></div>
+              <input type="range" id="l-rad" min="0.08" max="2.0" step="0.01" value="0.55" />
+            </div>
+            <div class="slider-row">
+              <div class="slider-head"><label>Радиус на фоне</label><span id="val-l-bgrad">0.35</span></div>
+              <input type="range" id="l-bgrad" min="0.05" max="1.5" step="0.01" value="0.35" />
+            </div>
+            <div class="slider-row">
+              <div class="slider-head"><label>Глубина (Z)</label><span id="val-l-z">0.55</span></div>
+              <input type="range" id="l-z" min="0.05" max="1.2" step="0.01" value="0.55" />
+            </div>
+            <div id="spot-box" class="hidden">
+              <div class="slider-row">
+                <div class="slider-head"><label>Направление конуса</label><span id="val-l-angle">90°</span></div>
+                <input type="range" id="l-angle" min="-180" max="180" step="1" value="90" />
+              </div>
+              <div class="slider-row">
+                <div class="slider-head"><label>Ширина конуса</label><span id="val-l-cone">55°</span></div>
+                <input type="range" id="l-cone" min="15" max="130" step="1" value="55" />
+              </div>
+            </div>
+            <div class="slider-row">
+              <div class="slider-head"><label>Мерцание</label><span id="val-l-flicker">0.12</span></div>
+              <input type="range" id="l-flicker" min="0" max="1" step="0.02" value="0.12" />
+            </div>
+          </div>
+        </section>
+
+        <!-- Multi-Sprite -->
+        <section class="panel">
+          <div class="panel-head">
+            <h3>Персонажи (<span id="sp-count">1</span>/4)</h3>
+            <button id="btn-add-sprite" class="btn small primary">+</button>
+          </div>
+          <div id="sprites-list"></div>
+          <div id="sel-sp-box">
+            <div class="sub-head">
+              <span id="sel-sp-title">Персонаж #1</span>
+              <button id="btn-del-sprite" class="btn small danger">Удалить</button>
+            </div>
+            <div class="control-row">
+              <label>Спрайт</label>
+              <select id="sprite-select">
+                <option value="sprite">Такашима (sprite)</option>
+                <option value="sprite2">Персонаж 2 (sprite2)</option>
+              </select>
+            </div>
+            <div class="control-row"><label>Отзеркалить (Flip X)</label><input type="checkbox" id="sp-flipx" /></div>
+            <div class="slider-row">
+              <div class="slider-head"><label>Позиция X</label><span id="val-sp-x">0.44</span></div>
+              <input type="range" id="sp-x" min="0.00" max="1.00" step="0.005" value="0.44" />
+            </div>
+            <div class="slider-row">
+              <div class="slider-head"><label>Позиция Y</label><span id="val-sp-y">0.60</span></div>
+              <input type="range" id="sp-y" min="0.00" max="1.10" step="0.005" value="0.60" />
+            </div>
+            <div class="slider-row">
+              <div class="slider-head"><label>Масштаб</label><span id="val-sp-scale">0.84</span></div>
+              <input type="range" id="sp-scale" min="0.25" max="1.5" step="0.01" value="0.84" />
+            </div>
+            <div class="slider-row">
+              <div class="slider-head"><label>Глубина (Z)</label><span id="val-sp-z">0.52</span></div>
+              <input type="range" id="sp-z" min="0.1" max="1.0" step="0.01" value="0.52" />
+            </div>
+          </div>
+        </section>
+
+        <!-- Global Sprite Style -->
+        <section class="panel">
+          <h3>Стиль спрайтов</h3>
+          <div class="slider-row">
+            <div class="slider-head"><label>Albedo ↔ Оригинал</label><span id="val-sp-orig">85%</span></div>
+            <input type="range" id="sp-orig" min="0" max="1" step="0.02" value="0.85" />
+          </div>
+          <div class="slider-row">
+            <div class="slider-head"><label>Аниме-свет (Toon)</label><span id="val-sp-toon">0.55</span></div>
+            <input type="range" id="sp-toon" min="0" max="1" step="0.05" value="0.55" />
+          </div>
+          <div class="slider-row">
+            <div class="slider-head"><label>Контровой (Rim Light)</label><span id="val-sp-rim">0.65</span></div>
+            <input type="range" id="sp-rim" min="0" max="2" step="0.05" value="0.65" />
+          </div>
+          <div class="slider-row">
+            <div class="slider-head"><label>Затекание фона (Light Wrap)</label><span id="val-sp-wrap">0.45</span></div>
+            <input type="range" id="sp-wrap" min="0" max="1.5" step="0.05" value="0.45" />
+          </div>
+          <div class="slider-row">
+            <div class="slider-head"><label>Тон теней (Anime Shift)</label><span id="val-sp-tint">0.35</span></div>
+            <input type="range" id="sp-tint" min="0" max="1" step="0.05" value="0.35" />
+          </div>
+          <div class="slider-row">
+            <div class="slider-head"><label>Сила Specular</label><span id="val-sp-spec">1.00</span></div>
+            <input type="range" id="sp-spec" min="0" max="2.5" step="0.05" value="1.00" />
+          </div>
+          <div class="slider-row">
+            <div class="slider-head"><label>Просвечивание (SSS)</label><span id="val-sp-sss">0.40</span></div>
+            <input type="range" id="sp-sss" min="0" max="1.2" step="0.05" value="0.40" />
+          </div>
+          <div class="slider-row">
+            <div class="slider-head"><label>Сила Normal Map</label><span id="val-sp-norm">0.70</span></div>
+            <input type="range" id="sp-norm" min="0" max="2" step="0.05" value="0.70" />
+          </div>
+          <div class="slider-row">
+            <div class="slider-head"><label>Сглаживание Normal (2D)</label><span id="val-sp-nsoft">4.2</span></div>
+            <input type="range" id="sp-nsoft" min="0" max="6.5" step="0.1" value="4.2" />
+          </div>
+          <div class="slider-row">
+            <div class="slider-head"><label>Дыхание</label><span id="val-sp-breath">0.40</span></div>
+            <input type="range" id="sp-breath" min="0" max="1" step="0.05" value="0.40" />
+          </div>
+          <div class="slider-row">
+            <div class="slider-head"><label>Контактная тень</label><span id="val-sp-shadow">0.45</span></div>
+            <input type="range" id="sp-shadow" min="0" max="1" step="0.02" value="0.45" />
+          </div>
+        </section>
+      </div>
+    </aside>
+  </div>
+
+  <script src="vn.js"></script>
+</body>
+</html>
