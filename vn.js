@@ -37,7 +37,7 @@ function createDefaultState() {
     dragSpriteMode: true,
     probe: { strength: 1.0, dir: 1.15, exposure: 1.10, bloom: 0.25 },
     lights: [
-      { id: 1, enabled: true, type: 'point', x: 0.78, y: 0.56, z: 0.55, color: '#ffaa55', intensity: 1.8, bgGlow: 0.35, radius: 0.55, bgRadius: 0.35, angle: 90, cone: 55, flicker: 0.12 },
+      { id: 1, enabled: true, type: 'point', x: 0.78, y: 0.56, z: 0.55, color: '#ffaa55', intensity: 1.8, bgGlow: 0.35, radius: 0.55, bgRadius: 0.35, angle: 90, cone: 55, flicker: 0.12, diffusion: 0.0 },
     ],
     selectedLightId: 1,
     nextLightId: 2,
@@ -45,15 +45,27 @@ function createDefaultState() {
       { id: 1, setKey: 'sprite', x: 0.44, y: 0.60, scale: 0.84, z: 0.52, flipX: false },
     ],
     selectedSpriteId: 1,
+    activeSpeakerId: null,
     nextSpriteId: 2,
-    style: { origBlend: 0.85, toon: 0.55, rim: 0.65, lightWrap: 0.45, shadowTint: 0.35, spec: 1.0, sss: 0.40, normalStr: 0.70, normalSoft: 4.2, breathing: 0.40, shadow: 0.45 },
+    style: { origBlend: 0.85, toon: 0.55, rim: 0.65, lightWrap: 0.45, shadowTint: 0.35, spec: 1.0, sss: 0.40, normalStr: 1.00, normalSoft: 2.5, breathing: 0.40, shadow: 0.45, unfocusBlur: 1.8, unfocusDim: 0.20, focusClearsDiff: true },
   };
+}
+
+function hydrateState(parsed) {
+  const def = createDefaultState();
+  const next = Object.assign(def, parsed || {});
+  next.probe = Object.assign(def.probe, parsed?.probe || {});
+  next.style = Object.assign(def.style, parsed?.style || {});
+  if (next.activeSpeakerId === undefined) next.activeSpeakerId = null;
+  if (!Array.isArray(next.sprites) || next.sprites.length === 0) next.sprites = def.sprites;
+  if (!Array.isArray(next.lights)) next.lights = def.lights;
+  return next;
 }
 
 let state = createDefaultState();
 try {
   const saved = localStorage.getItem(STORAGE_KEY);
-  if (saved) state = Object.assign(createDefaultState(), JSON.parse(saved));
+  if (saved) state = hydrateState(JSON.parse(saved));
 } catch (_) {}
 
 let saveTimer = null;
@@ -102,9 +114,14 @@ uniform vec3 uLightPos[MAX_LIGHTS];
 uniform vec3 uLightColor[MAX_LIGHTS];
 uniform float uLightBg[MAX_LIGHTS];
 uniform float uLightRad[MAX_LIGHTS];
+uniform float uLightDiff[MAX_LIGHTS];
 uniform int uLightType[MAX_LIGHTS];
 uniform vec2 uLightDir[MAX_LIGHTS];
 uniform float uLightCone[MAX_LIGHTS];
+uniform float uSpriteBlur;
+uniform float uSpriteDim;
+uniform float uDiffScale;
+uniform float uBaseLod;
 
 uniform float uContactShadow;
 uniform int uFootCount;
@@ -184,13 +201,30 @@ uniform vec3 uLightPos[MAX_LIGHTS];
 uniform vec3 uLightColor[MAX_LIGHTS];
 uniform float uLightInt[MAX_LIGHTS];
 uniform float uLightRad[MAX_LIGHTS];
+uniform float uLightDiff[MAX_LIGHTS];
 uniform int uLightType[MAX_LIGHTS];
 uniform vec2 uLightDir[MAX_LIGHTS];
 uniform float uLightCone[MAX_LIGHTS];
+uniform float uSpriteBlur;
+uniform float uSpriteDim;
+uniform float uDiffScale;
+uniform float uBaseLod;
 
 out vec4 fragColor;
 
 vec3 toLinear(vec3 c) { return pow(max(c, vec3(0.0)), vec3(2.2)); }
+
+vec4 sampleSoft(sampler2D tex, vec2 uv, float amt) {
+  float lod = uBaseLod + amt * 0.55;
+  if (amt <= 0.005) return textureLod(tex, uv, uBaseLod);
+  vec2 r = vec2(amt * 0.0026, amt * 0.0018);
+  vec4 c = textureLod(tex, uv, lod) * 0.32;
+  c += textureLod(tex, clamp(uv + vec2( r.x,  r.y), 0.0, 1.0), lod) * 0.17;
+  c += textureLod(tex, clamp(uv + vec2(-r.x,  r.y), 0.0, 1.0), lod) * 0.17;
+  c += textureLod(tex, clamp(uv + vec2( r.x, -r.y), 0.0, 1.0), lod) * 0.17;
+  c += textureLod(tex, clamp(uv + vec2(-r.x, -r.y), 0.0, 1.0), lod) * 0.17;
+  return c;
+}
 
 float sampleSilhouetteRim(vec2 uv, vec2 dir) {
   float a1 = texture(uAlbedo, clamp(uv + dir * 0.0035, 0.0, 1.0)).a;
@@ -208,18 +242,54 @@ void main() {
     uv.x += sin(uTime * 1.4 + uv.y * 5.0) * 0.0028 * uBreathing * smoothstep(0.2, 0.85, uv.y);
   }
 
-  vec4 albedoSamp = texture(uAlbedo, uv);
+  vec4 albedoSamp = sampleSoft(uAlbedo, uv, uSpriteBlur);
   if (albedoSamp.a < 0.03) discard;
   float alpha = albedoSamp.a;
   float edgeMask = smoothstep(0.18, 0.88, alpha);
 
-  vec3 baseRgb = (uOrigBlend > 0.005) ? mix(albedoSamp.rgb, texture(uOriginal, uv).rgb, uOrigBlend) : albedoSamp.rgb;
   vec3 rsd = texture(uPacked, uv).rgb;
   float roughness = clamp(rsd.r, 0.08, 1.0);
   float specSamp = rsd.g;
   float depthSamp = rsd.b;
 
-  vec3 N = (uNormalSoft > 0.05 ? textureLod(uNormal, uv, uNormalSoft).rgb : texture(uNormal, uv).rgb) * 2.0 - 1.0;
+  float zPos = uSpriteZ + (depthSamp - 0.5) * 0.22;
+  vec3 fragPos = vec3(vSceneUv.x * uAspect, 1.0 - vSceneUv.y, zPos);
+
+  float diffBlur = 0.0;
+  vec3 veilGlare = vec3(0.0);
+  if (uDiffScale > 0.005) {
+    for (int i = 0; i < MAX_LIGHTS; i++) {
+      if (i >= uLightCount) break;
+      if (uLightDiff[i] <= 0.005) continue;
+      vec3 tl = uLightPos[i] - fragPos;
+      float d2 = dot(tl, tl);
+      float r = max(uLightRad[i], 0.05);
+      if (d2 > r * r * 4.84) continue;
+      float sp = 1.0;
+      if (uLightType[i] == 1) {
+        vec2 d2D = normalize(vec2(-tl.x, tl.y) + vec2(0.00001));
+        sp = smoothstep(uLightCone[i] - 0.14, uLightCone[i] + 0.06, dot(d2D, uLightDir[i]));
+        if (sp <= 0.001) continue;
+      }
+      float dist = sqrt(d2);
+      float nd = dist / r;
+      float at = (1.0 / (1.0 + 3.5 * nd * nd)) * sp;
+      float w = clamp(1.0 - pow(nd * 0.454545, 4.0), 0.0, 1.0);
+      float wAt = at * w * w * uLightDiff[i] * uDiffScale;
+      vec3 Ldir = tl / max(dist, 0.0001);
+      vec2 lDir2D = normalize(vec2(uFlipX == 1 ? -Ldir.x : Ldir.x, -Ldir.y) + vec2(0.0001));
+      float dirEdge = sampleSilhouetteRim(uv, lDir2D);
+      diffBlur += wAt * (0.75 + dirEdge * 2.2);
+      veilGlare += uLightColor[i] * (wAt * (0.04 + dirEdge * 0.10));
+    }
+  }
+  float totalLod = clamp(uSpriteBlur + diffBlur * 3.8, 0.0, 4.8);
+  vec4 blurredAlb = (totalLod > uSpriteBlur + 0.05) ? sampleSoft(uAlbedo, uv, totalLod) : albedoSamp;
+  alpha = mix(alpha, blurredAlb.a, clamp(diffBlur * 1.4, 0.0, 1.0));
+  vec3 origRgb = (uOrigBlend > 0.005) ? sampleSoft(uOriginal, uv, totalLod).rgb : blurredAlb.rgb;
+  vec3 baseRgb = (uOrigBlend > 0.005) ? mix(blurredAlb.rgb, origRgb, uOrigBlend) : blurredAlb.rgb;
+
+  vec3 N = textureLod(uNormal, uv, uNormalSoft).rgb * 2.0 - 1.0;
   if (uFlipX == 1) N.x = -N.x;
   N.xy *= uNormalStrength * edgeMask;
   N = normalize(N);
@@ -274,8 +344,6 @@ void main() {
   }
 
   // 2. Additive Dynamic Lights (Point & Spot)
-  float zPos = uSpriteZ + (depthSamp - 0.5) * 0.22;
-  vec3 fragPos = vec3(vSceneUv.x * uAspect, 1.0 - vSceneUv.y, zPos);
   float a = roughness * roughness;
   float a2 = a * a;
   vec3 albedoOverPi = albedo * 0.318309886;
@@ -329,6 +397,10 @@ void main() {
     }
   }
 
+  // Subtle shadow-only atmospheric haze (never blows out highlights)
+  float cLum = dot(color, vec3(0.299, 0.587, 0.114));
+  color += veilGlare * clamp(1.0 - cLum * 1.2, 0.0, 1.0);
+  color *= (1.0 - uSpriteDim);
   float outAlpha = smoothstep(0.03, 0.20, alpha) * alpha;
   fragColor = vec4(color, outAlpha);
 }
@@ -421,7 +493,7 @@ gl.useProgram(bgProg); gl.uniform1i(UB.uBgTex, 0);
 const US = {};
 ['uRect', 'uUvRect', 'uAlbedo', 'uOriginal', 'uNormal', 'uPacked', 'uProbeTex', 'uAspect', 'uSpriteZ', 'uTime', 'uFlipX', 'uBreathing',
   'uOrigBlend', 'uNormalStrength', 'uNormalSoft', 'uSpecStrength', 'uSss', 'uToon', 'uRim', 'uLightWrap', 'uShadowTint', 'uProbeStrength', 'uProbeDir', 'uProbeExposure',
-  'uLightCount', 'uLightPos', 'uLightColor', 'uLightInt', 'uLightRad', 'uLightType', 'uLightDir', 'uLightCone']
+  'uLightCount', 'uLightPos', 'uLightColor', 'uLightInt', 'uLightRad', 'uLightDiff', 'uLightType', 'uLightDir', 'uLightCone', 'uSpriteBlur', 'uSpriteDim', 'uDiffScale', 'uBaseLod']
   .forEach((n) => (US[n] = gl.getUniformLocation(spriteProg, n)));
 gl.useProgram(spriteProg);
 gl.uniform1i(US.uAlbedo, 0); gl.uniform1i(US.uOriginal, 1); gl.uniform1i(US.uNormal, 2); gl.uniform1i(US.uPacked, 3); gl.uniform1i(US.uProbeTex, 4);
@@ -555,6 +627,7 @@ async function ensureSpriteSet(key) {
     normal: createTex(norm, true),
     packed: buildPacked(rough, spec, depth),
     aspect: alb.naturalWidth / alb.naturalHeight,
+    texH: alb.naturalHeight,
     bbox: computeBbox(alb),
   };
   return loadedSprites[key];
@@ -582,10 +655,13 @@ const _int = new Float32Array(MAX_LIGHTS);
 const _bg  = new Float32Array(MAX_LIGHTS);
 const _rad = new Float32Array(MAX_LIGHTS);
 const _bgRad = new Float32Array(MAX_LIGHTS);
+const _diff  = new Float32Array(MAX_LIGHTS);
 const _typ = new Int32Array(MAX_LIGHTS);
 const _dir = new Float32Array(MAX_LIGHTS * 2);
 const _con = new Float32Array(MAX_LIGHTS);
 const _feet = new Float32Array(8);
+const spriteFocusMap = new Map();
+let lastFrameTime = 0;
 
 function hexToLin(hex, out, off) {
   const n = parseInt(hex.slice(1), 16);
@@ -626,6 +702,7 @@ function drawFrame(t) {
     _bg[count]  = Math.max(0, l.bgGlow * flick);
     _rad[count] = l.radius;
     _bgRad[count] = l.bgRadius ?? l.radius;
+    _diff[count] = l.diffusion ?? 0.0;
     _typ[count] = l.type === 'spot' ? 1 : 0;
     const ang = ((l.angle ?? 90) * Math.PI) / 180;
     _dir[count * 2] = Math.cos(ang); _dir[count * 2 + 1] = Math.sin(ang);
@@ -668,7 +745,7 @@ function drawFrame(t) {
   gl.uniform1f(US.uBreathing, state.style.breathing);
   gl.uniform1f(US.uOrigBlend, state.style.origBlend);
   gl.uniform1f(US.uNormalStrength, state.style.normalStr);
-  gl.uniform1f(US.uNormalSoft, state.style.normalSoft ?? 4.2);
+  gl.uniform1f(US.uNormalSoft, state.style.normalSoft ?? 2.5);
   gl.uniform1f(US.uSpecStrength, state.style.spec);
   gl.uniform1f(US.uSss, state.style.sss);
   gl.uniform1f(US.uToon, state.style.toon);
@@ -680,12 +757,25 @@ function drawFrame(t) {
   gl.uniform1f(US.uProbeExposure, state.probe.exposure);
   gl.uniform1i(US.uLightCount, count);
   gl.uniform3fv(US.uLightPos, _pos); gl.uniform3fv(US.uLightColor, _col);
-  gl.uniform1fv(US.uLightInt, _int); gl.uniform1fv(US.uLightRad, _rad);
+  gl.uniform1fv(US.uLightInt, _int); gl.uniform1fv(US.uLightRad, _rad); gl.uniform1fv(US.uLightDiff, _diff);
   gl.uniform1iv(US.uLightType, _typ); gl.uniform2fv(US.uLightDir, _dir); gl.uniform1fv(US.uLightCone, _con);
+
+  const dt = lastFrameTime > 0 ? Math.min(0.1, Math.max(0.001, t - lastFrameTime)) : 0.016;
+  lastFrameTime = t;
+  const focusLerp = Math.min(1.0, dt * 10.0);
 
   for (const sp of sortedSprites) {
     const tex = loadedSprites[sp.setKey];
     if (!tex) continue;
+    const targetFocus = (state.activeSpeakerId == null || state.activeSpeakerId === sp.id) ? 1.0 : 0.0;
+    const prevFocus = spriteFocusMap.has(sp.id) ? spriteFocusMap.get(sp.id) : targetFocus;
+    const curFocus = prevFocus + (targetFocus - prevFocus) * focusLerp;
+    spriteFocusMap.set(sp.id, curFocus);
+    const unfocus = 1.0 - curFocus;
+    const spBlur = unfocus * (state.style.unfocusBlur ?? 1.8);
+    const spDim = unfocus * (state.style.unfocusDim ?? 0.20);
+    const diffScale = (state.activeSpeakerId != null && (state.style.focusClearsDiff ?? true)) ? unfocus : 1.0;
+
     gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, tex.albedo);
     gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, tex.original);
     gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_2D, tex.normal);
@@ -696,6 +786,11 @@ function drawFrame(t) {
     gl.uniform4f(US.uRect, sr[0] + u0 * sr[2], sr[1] + bb[1] * sr[3], sr[2] * bb[2], sr[3] * bb[3]);
     gl.uniform1f(US.uSpriteZ, sp.z);
     gl.uniform1i(US.uFlipX, sp.flipX ? 1 : 0);
+    gl.uniform1f(US.uSpriteBlur, spBlur);
+    gl.uniform1f(US.uSpriteDim, spDim);
+    gl.uniform1f(US.uDiffScale, diffScale);
+    const spPxH = Math.max(32, sr[3] * vh);
+    gl.uniform1f(US.uBaseLod, Math.max(0.0, Math.log2((tex.texH || 2048) / spPxH) - 1.0));
     gl.drawArrays(gl.TRIANGLES, 0, 6);
   }
 
@@ -872,7 +967,7 @@ function bindSlider(id, valId, get, set, fmt = (v) => v.toFixed(2)) {
 
 function addLight(x = 0.5, y = 0.5) {
   if (state.lights.length >= MAX_LIGHTS) return;
-  const l = { id: state.nextLightId++, enabled: true, type: 'point', x, y, z: 0.55, color: '#ffaa55', intensity: 1.8, bgGlow: 0.35, radius: 0.55, bgRadius: 0.35, angle: 90, cone: 55, flicker: 0.08 };
+  const l = { id: state.nextLightId++, enabled: true, type: 'point', x, y, z: 0.55, color: '#ffaa55', intensity: 1.8, bgGlow: 0.35, radius: 0.55, bgRadius: 0.35, angle: 90, cone: 55, flicker: 0.08, diffusion: 0.0 };
   state.lights.push(l); state.selectedLightId = l.id; syncLightsUI(); scheduleSave();
 }
 function getSelLight() { return state.lights.find((l) => l.id === state.selectedLightId) || null; }
@@ -903,6 +998,8 @@ function syncLightsUI() {
   $('l-angle').value = s.angle ?? 90; $('val-l-angle').textContent = `${Math.round(s.angle ?? 90)}°`;
   $('l-cone').value = s.cone ?? 55; $('val-l-cone').textContent = `${Math.round(s.cone ?? 55)}°`;
   $('l-flicker').value = s.flicker; $('val-l-flicker').textContent = s.flicker.toFixed(2);
+  const diff = s.diffusion ?? 0.0;
+  $('l-diff').value = diff; $('val-l-diff').textContent = diff.toFixed(2);
 }
 
 function syncSpritesUI() {
@@ -910,14 +1007,25 @@ function syncSpritesUI() {
   const list = $('sprites-list'); list.innerHTML = '';
   for (const sp of state.sprites) {
     const div = document.createElement('div');
+    const isSpk = state.activeSpeakerId === sp.id;
     div.className = 'light-item' + (sp.id === state.selectedSpriteId ? ' selected' : '');
-    div.innerHTML = `<span>Персонаж #${sp.id} (${sp.setKey})</span><span class="light-meta">Z:${sp.z.toFixed(2)}</span>`;
-    div.addEventListener('click', () => { state.selectedSpriteId = sp.id; syncSpritesUI(); });
+    div.innerHTML = `<span>Персонаж #${sp.id} (${sp.setKey})</span><div style="display:flex;align-items:center;gap:6px"><button class="btn small ${isSpk ? 'active' : ''}" data-spk="${sp.id}" title="Фокус говорящего">🎙</button><span class="light-meta">Z:${sp.z.toFixed(2)}</span></div>`;
+    div.addEventListener('click', (e) => {
+      if (e.target.closest('[data-spk]')) {
+        state.activeSpeakerId = (state.activeSpeakerId === sp.id) ? null : sp.id;
+        syncSpritesUI(); scheduleSave();
+        return;
+      }
+      state.selectedSpriteId = sp.id; syncSpritesUI();
+    });
     list.appendChild(div);
   }
   const s = getSelSprite();
   if (!s) return;
   $('sel-sp-title').textContent = `Персонаж #${s.id}`;
+  $('btn-sp-speak').classList.toggle('active', state.activeSpeakerId === s.id);
+  $('btn-focus-all').classList.toggle('active', state.activeSpeakerId == null);
+  $('sp-focus-clears').checked = state.style.focusClearsDiff ?? true;
   $('sprite-select').value = s.setKey;
   $('sp-flipx').checked = !!s.flipX;
   $('sp-x').value = s.x; $('val-sp-x').textContent = s.x.toFixed(2);
@@ -935,9 +1043,18 @@ $('btn-add-sprite').addEventListener('click', () => {
 });
 $('btn-del-sprite').addEventListener('click', () => {
   if (state.sprites.length <= 1) return;
+  if (state.activeSpeakerId === state.selectedSpriteId) state.activeSpeakerId = null;
+  spriteFocusMap.delete(state.selectedSpriteId);
   state.sprites = state.sprites.filter((s) => s.id !== state.selectedSpriteId);
   state.selectedSpriteId = state.sprites[0].id; syncSpritesUI(); scheduleSave();
 });
+$('btn-sp-speak').addEventListener('click', () => {
+  const s = getSelSprite(); if (!s) return;
+  state.activeSpeakerId = (state.activeSpeakerId === s.id) ? null : s.id;
+  syncSpritesUI(); scheduleSave();
+});
+$('btn-focus-all').addEventListener('click', () => { state.activeSpeakerId = null; syncSpritesUI(); scheduleSave(); });
+$('sp-focus-clears').addEventListener('change', (e) => { state.style.focusClearsDiff = e.target.checked; scheduleSave(); });
 
 $('sprite-select').addEventListener('change', (e) => { const s = getSelSprite(); if (s) { s.setKey = e.target.value; ensureSpriteSet(s.setKey).then(() => { syncSpritesUI(); scheduleSave(); }); } });
 $('sp-flipx').addEventListener('change', (e) => { const s = getSelSprite(); if (s) { s.flipX = e.target.checked; scheduleSave(); } });
@@ -953,10 +1070,11 @@ $('l-int').addEventListener('input', (e) => { const s = getSelLight(); if (s) { 
 $('l-bg').addEventListener('input', (e) => { const s = getSelLight(); if (s) { s.bgGlow = +e.target.value; $('val-l-bg').textContent = s.bgGlow.toFixed(2); scheduleSave(); } });
 $('l-rad').addEventListener('input', (e) => { const s = getSelLight(); if (s) { s.radius = +e.target.value; $('val-l-rad').textContent = s.radius.toFixed(2); scheduleSave(); } });
 $('l-bgrad').addEventListener('input', (e) => { const s = getSelLight(); if (s) { s.bgRadius = +e.target.value; $('val-l-bgrad').textContent = s.bgRadius.toFixed(2); scheduleSave(); } });
-$('l-z').addEventListener('input', (e) => { const s = getSelLight(); if (s) { s.z = +e.target.value; $('val-l-z').textContent = s.z.toFixed(2); scheduleSave(); } });
+$('l-z').addEventListener('input', (e) => { const s = getSelLight(); if (s) { s.z = +e.target.value; $('val-l-z').textContent = s.z.toFixed(2); syncLightsUI(); scheduleSave(); } });
 $('l-angle').addEventListener('input', (e) => { const s = getSelLight(); if (s) { s.angle = +e.target.value; $('val-l-angle').textContent = `${Math.round(s.angle)}°`; scheduleSave(); } });
 $('l-cone').addEventListener('input', (e) => { const s = getSelLight(); if (s) { s.cone = +e.target.value; $('val-l-cone').textContent = `${Math.round(s.cone)}°`; scheduleSave(); } });
 $('l-flicker').addEventListener('input', (e) => { const s = getSelLight(); if (s) { s.flicker = +e.target.value; $('val-l-flicker').textContent = s.flicker.toFixed(2); scheduleSave(); } });
+$('l-diff').addEventListener('input', (e) => { const s = getSelLight(); if (s) { s.diffusion = +e.target.value; $('val-l-diff').textContent = s.diffusion.toFixed(2); scheduleSave(); } });
 $('btn-del-light').addEventListener('click', () => { state.lights = state.lights.filter((l) => l.id !== state.selectedLightId); state.selectedLightId = state.lights[0]?.id ?? null; syncLightsUI(); scheduleSave(); });
 
 $('btn-screen').addEventListener('click', captureScreen);
@@ -964,7 +1082,7 @@ $('btn-add-light').addEventListener('click', () => addLight(0.5, 0.5));
 $('btn-add-light-side').addEventListener('click', () => addLight(0.5, 0.5));
 $('btn-gizmos').addEventListener('click', (e) => { state.showGizmos = !state.showGizmos; e.target.textContent = `Маркеры: ${state.showGizmos ? 'ВКЛ' : 'ВЫКЛ'}`; e.target.classList.toggle('active', state.showGizmos); });
 $('btn-drag-sprite').addEventListener('click', (e) => { state.dragSpriteMode = !state.dragSpriteMode; e.target.classList.toggle('active', state.dragSpriteMode); });
-$('btn-reset').addEventListener('click', () => { localStorage.removeItem(STORAGE_KEY); state = createDefaultState(); syncAllUI(); loadBackground(BG_PRESETS[state.bgKey]); });
+$('btn-reset').addEventListener('click', () => { localStorage.removeItem(STORAGE_KEY); spriteFocusMap.clear(); state = createDefaultState(); syncAllUI(); loadBackground(BG_PRESETS[state.bgKey]); });
 
 $('btn-export-json').addEventListener('click', () => {
   const b = new Blob([JSON.stringify(state, null, 2)], { type: 'application/json' });
@@ -974,8 +1092,10 @@ $('btn-export-json').addEventListener('click', () => {
 $('btn-import-json').addEventListener('click', () => $('file-import-json').click());
 $('file-import-json').addEventListener('change', (e) => {
   const f = e.target.files[0]; if (!f) return;
+  e.target.value = '';
   f.text().then(async (txt) => {
-    state = Object.assign(createDefaultState(), JSON.parse(txt));
+    spriteFocusMap.clear();
+    state = hydrateState(JSON.parse(txt));
     await Promise.all([loadBackground(BG_PRESETS[state.bgKey] || BG_PRESETS.room), ...state.sprites.map((s) => ensureSpriteSet(s.setKey))]);
     syncAllUI(); scheduleSave();
   });
@@ -1001,11 +1121,21 @@ bindSlider('sp-tint', 'val-sp-tint', () => state.style.shadowTint ?? 0.35, (v) =
 bindSlider('sp-spec', 'val-sp-spec', () => state.style.spec, (v) => (state.style.spec = v));
 bindSlider('sp-sss', 'val-sp-sss', () => state.style.sss, (v) => (state.style.sss = v));
 bindSlider('sp-norm', 'val-sp-norm', () => state.style.normalStr, (v) => (state.style.normalStr = v));
-bindSlider('sp-nsoft', 'val-sp-nsoft', () => state.style.normalSoft ?? 4.2, (v) => (state.style.normalSoft = v), (v) => v.toFixed(1));
+bindSlider('sp-nsoft', 'val-sp-nsoft', () => state.style.normalSoft ?? 2.5, (v) => (state.style.normalSoft = v), (v) => v.toFixed(1));
 bindSlider('sp-breath', 'val-sp-breath', () => state.style.breathing, (v) => (state.style.breathing = v));
 bindSlider('sp-shadow', 'val-sp-shadow', () => state.style.shadow, (v) => (state.style.shadow = v));
+bindSlider('sp-unfocus-blur', 'val-sp-unfocus-blur', () => state.style.unfocusBlur ?? 1.8, (v) => (state.style.unfocusBlur = v), (v) => v.toFixed(1));
+bindSlider('sp-unfocus-dim', 'val-sp-unfocus-dim', () => state.style.unfocusDim ?? 0.20, (v) => (state.style.unfocusDim = v));
 
-function syncAllUI() { syncers.forEach((fn) => fn()); syncLightsUI(); syncSpritesUI(); }
+function syncAllUI() {
+  syncers.forEach((fn) => fn());
+  syncLightsUI();
+  syncSpritesUI();
+  document.querySelectorAll('#bg-bar .chip').forEach((b) => b.classList.toggle('active', b.dataset.bg === state.bgKey));
+  $('btn-gizmos').textContent = `Маркеры: ${state.showGizmos ? 'ВКЛ' : 'ВЫКЛ'}`;
+  $('btn-gizmos').classList.toggle('active', state.showGizmos);
+  $('btn-drag-sprite').classList.toggle('active', state.dragSpriteMode);
+}
 
 let uiHidden = false;
 window.addEventListener('keydown', (e) => {

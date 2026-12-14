@@ -142,6 +142,10 @@
               <div class="slider-head"><label>Мерцание</label><span id="val-l-flicker">0.12</span></div>
               <input type="range" id="l-flicker" min="0" max="1" step="0.02" value="0.12" />
             </div>
+            <div class="slider-row">
+              <div class="slider-head"><label>Замыление спрайта (Diffusion)</label><span id="val-l-diff">0.00</span></div>
+              <input type="range" id="l-diff" min="0" max="1" step="0.02" value="0.00" />
+            </div>
           </div>
         </section>
 
@@ -149,13 +153,19 @@
         <section class="panel">
           <div class="panel-head">
             <h3>Персонажи (<span id="sp-count">1</span>/4)</h3>
-            <button id="btn-add-sprite" class="btn small primary">+</button>
+            <div style="display:flex;gap:4px">
+              <button id="btn-focus-all" class="btn small" title="Снять фокус — все чёткие">Все чёткие</button>
+              <button id="btn-add-sprite" class="btn small primary">+</button>
+            </div>
           </div>
           <div id="sprites-list"></div>
           <div id="sel-sp-box">
             <div class="sub-head">
               <span id="sel-sp-title">Персонаж #1</span>
-              <button id="btn-del-sprite" class="btn small danger">Удалить</button>
+              <div style="display:flex;gap:4px">
+                <button id="btn-sp-speak" class="btn small">🎙 Говорит</button>
+                <button id="btn-del-sprite" class="btn small danger">Удалить</button>
+              </div>
             </div>
             <div class="control-row">
               <label>Спрайт</label>
@@ -216,12 +226,12 @@
             <input type="range" id="sp-sss" min="0" max="1.2" step="0.05" value="0.40" />
           </div>
           <div class="slider-row">
-            <div class="slider-head"><label>Сила Normal Map</label><span id="val-sp-norm">0.70</span></div>
-            <input type="range" id="sp-norm" min="0" max="2" step="0.05" value="0.70" />
+            <div class="slider-head"><label>Сила Normal Map</label><span id="val-sp-norm">1.00</span></div>
+            <input type="range" id="sp-norm" min="0" max="2" step="0.05" value="1.00" />
           </div>
           <div class="slider-row">
-            <div class="slider-head"><label>Сглаживание Normal (2D)</label><span id="val-sp-nsoft">4.2</span></div>
-            <input type="range" id="sp-nsoft" min="0" max="6.5" step="0.1" value="4.2" />
+            <div class="slider-head"><label>Сглаживание Normal (2D)</label><span id="val-sp-nsoft">2.5</span></div>
+            <input type="range" id="sp-nsoft" min="0" max="5.0" step="0.1" value="2.5" />
           </div>
           <div class="slider-row">
             <div class="slider-head"><label>Дыхание</label><span id="val-sp-breath">0.40</span></div>
@@ -231,6 +241,15 @@
             <div class="slider-head"><label>Контактная тень</label><span id="val-sp-shadow">0.45</span></div>
             <input type="range" id="sp-shadow" min="0" max="1" step="0.02" value="0.45" />
           </div>
+          <div class="slider-row">
+            <div class="slider-head"><label>Расфокус неактивных</label><span id="val-sp-unfocus-blur">1.8</span></div>
+            <input type="range" id="sp-unfocus-blur" min="0" max="3.8" step="0.1" value="1.8" />
+          </div>
+          <div class="slider-row">
+            <div class="slider-head"><label>Приглушение неактивных</label><span id="val-sp-unfocus-dim">0.20</span></div>
+            <input type="range" id="sp-unfocus-dim" min="0" max="0.6" step="0.02" value="0.20" />
+          </div>
+          <div class="control-row"><label>Фокус снимает засвет (Diffusion)</label><input type="checkbox" id="sp-focus-clears" checked /></div>
         </section>
       </div>
     </aside>

@@ -145,7 +145,7 @@ select { background: var(--bg); color: var(--text); border: 1px solid var(--bord
 .btn.small { padding: 4px 8px; font-size: 11px; border-radius: 6px; }
 .btn.danger { background: rgba(224, 82, 99, 0.18); border-color: rgba(224, 82, 99, 0.45); color: #ff8e9b; }
 
-#lights-list { display: flex; flex-direction: column; gap: 5px; }
+#lights-list, #sprites-list { display: flex; flex-direction: column; gap: 5px; }
 .light-item {
   display: flex; align-items: center; justify-content: space-between;
   padding: 7px 9px; border-radius: 7px; background: rgba(0, 0, 0, 0.22);
