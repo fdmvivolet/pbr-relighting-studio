@@ -16,6 +16,8 @@ const SPRITE_SETS = {
     albedo: 'sprite/albedo.png',
     original: 'sprite/original.png',
     normal: 'sprite/normal.png',
+    n1: 'sprite/original_n.png',
+    n2: 'sprite/original_n1.png',
     roughness: 'sprite/roughness.png',
     specular: 'sprite/specular.png',
     depth: 'sprite/depth.png',
@@ -24,6 +26,8 @@ const SPRITE_SETS = {
     albedo: 'sprite2/albedo.png',
     original: 'sprite2/original.png',
     normal: 'sprite2/normal.png',
+    n1: 'sprite2/original_n.png',
+    n2: 'sprite2/original_n1.png',
     roughness: 'sprite2/roughness.png',
     specular: 'sprite2/specular.png',
     depth: 'sprite2/depth.png',
@@ -208,6 +212,9 @@ uniform float uSpriteDim;
 uniform float uDiffScale;
 uniform float uBaseLod;
 uniform int uRawMode;
+uniform int uUseNormal;
+uniform int uUseAlbedo;
+uniform vec3 uMapMask;
 
 out vec4 fragColor;
 
@@ -252,7 +259,7 @@ void main() {
   float alpha = albedoSamp.a;
   float edgeMask = smoothstep(0.18, 0.88, alpha);
 
-  vec3 rsd = texture(uPacked, uv).rgb;
+  vec3 rsd = mix(vec3(0.62, 0.15, 0.5), texture(uPacked, uv).rgb, uMapMask);
   float roughness = clamp(rsd.r, 0.08, 1.0);
   float specSamp = rsd.g;
   float depthSamp = rsd.b;
@@ -291,10 +298,10 @@ void main() {
   float totalLod = clamp(uSpriteBlur + diffBlur * 3.8, 0.0, 4.8);
   vec4 blurredAlb = (totalLod > uSpriteBlur + 0.05) ? sampleSoft(uAlbedo, uv, totalLod) : albedoSamp;
   alpha = mix(alpha, blurredAlb.a, clamp(diffBlur * 1.4, 0.0, 1.0));
-  vec3 origRgb = (uOrigBlend > 0.005) ? sampleSoft(uOriginal, uv, totalLod).rgb : blurredAlb.rgb;
-  vec3 baseRgb = (uOrigBlend > 0.005) ? mix(blurredAlb.rgb, origRgb, uOrigBlend) : blurredAlb.rgb;
+  vec3 origRgb = (uUseAlbedo == 0) ? blurredAlb.rgb : ((uOrigBlend > 0.005) ? sampleSoft(uOriginal, uv, totalLod).rgb : blurredAlb.rgb);
+  vec3 baseRgb = (uUseAlbedo == 0) ? blurredAlb.rgb : ((uOrigBlend > 0.005) ? mix(blurredAlb.rgb, origRgb, uOrigBlend) : blurredAlb.rgb);
 
-  vec3 N = textureLod(uNormal, uv, uNormalSoft).rgb * 2.0 - 1.0;
+  vec3 N = textureLod(uNormal, uv, uUseNormal == 1 ? uNormalSoft : 0.0).rgb * 2.0 - 1.0;
   if (uFlipX == 1) N.x = -N.x;
   N.xy *= uNormalStrength * edgeMask;
   N = normalize(N);
@@ -506,7 +513,7 @@ gl.useProgram(bgProg); gl.uniform1i(UB.uBgTex, 0);
 const US = {};
 ['uRect', 'uUvRect', 'uAlbedo', 'uOriginal', 'uNormal', 'uPacked', 'uProbeTex', 'uAspect', 'uSpriteZ', 'uTime', 'uFlipX', 'uBreathing',
   'uOrigBlend', 'uNormalStrength', 'uNormalSoft', 'uSpecStrength', 'uSss', 'uToon', 'uRim', 'uLightWrap', 'uShadowTint', 'uProbeStrength', 'uProbeDir', 'uProbeExposure',
-  'uLightCount', 'uLightPos', 'uLightColor', 'uLightInt', 'uLightRad', 'uLightDiff', 'uLightType', 'uLightDir', 'uLightCone', 'uSpriteBlur', 'uSpriteDim', 'uDiffScale', 'uBaseLod', 'uRawMode']
+  'uLightCount', 'uLightPos', 'uLightColor', 'uLightInt', 'uLightRad', 'uLightDiff', 'uLightType', 'uLightDir', 'uLightCone', 'uSpriteBlur', 'uSpriteDim', 'uDiffScale', 'uBaseLod', 'uRawMode', 'uUseNormal', 'uUseAlbedo', 'uMapMask']
   .forEach((n) => (US[n] = gl.getUniformLocation(spriteProg, n)));
 gl.useProgram(spriteProg);
 gl.uniform1i(US.uAlbedo, 0); gl.uniform1i(US.uOriginal, 1); gl.uniform1i(US.uNormal, 2); gl.uniform1i(US.uPacked, 3); gl.uniform1i(US.uProbeTex, 4);
@@ -628,16 +635,63 @@ async function loadBackground(url) {
   buildLightProbe(img);
 }
 
+function buildAutoNormalFromAlpha(img) {
+  const w = 256, h = 256;
+  const c1 = document.createElement('canvas'); c1.width = w; c1.height = h;
+  const ctx1 = c1.getContext('2d');
+  ctx1.filter = 'blur(16px)';
+  ctx1.drawImage(img, 0, 0, w, h);
+  const src = ctx1.getImageData(0, 0, w, h).data;
+
+  const out = new Uint8Array(w * h * 4);
+  const gain = 3.2;
+  for (let y = 0; y < h; y++) {
+    const ym = Math.max(0, y - 1), yp = Math.min(h - 1, y + 1);
+    for (let x = 0; x < w; x++) {
+      const xm = Math.max(0, x - 1), xp = Math.min(w - 1, x + 1);
+      const aL = src[(y * w + xm) * 4 + 3] / 255;
+      const aR = src[(y * w + xp) * 4 + 3] / 255;
+      const aU = src[(ym * w + x) * 4 + 3] / 255;
+      const aD = src[(yp * w + x) * 4 + 3] / 255;
+      let nx = -(aR - aL) * gain;
+      let ny = (aD - aU) * gain;
+      let nz = 0.65;
+      const len = Math.hypot(nx, ny, nz) || 1;
+      nx /= len; ny /= len; nz /= len;
+      const o = (y * w + x) * 4;
+      out[o]     = Math.round((nx * 0.5 + 0.5) * 255);
+      out[o + 1] = Math.round((ny * 0.5 + 0.5) * 255);
+      out[o + 2] = Math.round((nz * 0.5 + 0.5) * 255);
+      out[o + 3] = 255;
+    }
+  }
+  const t = gl.createTexture();
+  gl.bindTexture(gl.TEXTURE_2D, t);
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, w, h, 0, gl.RGBA, gl.UNSIGNED_BYTE, out);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+  gl.generateMipmap(gl.TEXTURE_2D);
+  return t;
+}
+
 async function ensureSpriteSet(key) {
   if (loadedSprites[key]) return loadedSprites[key];
   const s = SPRITE_SETS[key] || SPRITE_SETS.sprite;
-  const [alb, orig, norm, rough, spec, depth] = await Promise.all([
-    loadImg(s.albedo), loadImg(s.original), loadImg(s.normal), loadImg(s.roughness), loadImg(s.specular), loadImg(s.depth),
+  const loadOpt = (url) => loadImg(url).catch(() => null);
+  const [alb, orig, norm, n1, n2, rough, spec, depth] = await Promise.all([
+    loadImg(s.albedo), loadImg(s.original), loadImg(s.normal), loadOpt(s.n1), loadOpt(s.n2),
+    loadImg(s.roughness), loadImg(s.specular), loadImg(s.depth),
   ]);
+  const normTex = createTex(norm, true);
   loadedSprites[key] = {
     albedo: createTex(alb, true),
     original: createTex(orig, true),
-    normal: createTex(norm, true),
+    normal: normTex,
+    n1: n1 ? createTex(n1, true) : normTex,
+    n2: n2 ? createTex(n2, true) : normTex,
+    autoNormal: buildAutoNormalFromAlpha(orig),
     packed: buildPacked(rough, spec, depth),
     aspect: alb.naturalWidth / alb.naturalHeight,
     texH: alb.naturalHeight,
@@ -676,6 +730,7 @@ const _feet = new Float32Array(8);
 const spriteFocusMap = new Map();
 let lastFrameTime = 0;
 let rawCompare = false;
+const mapsEnabled = { normalSrc: 'normal', albedo: true, rough: true, spec: true, depth: true };
 
 function hexToLin(hex, out, off) {
   const n = parseInt(hex.slice(1), 16);
@@ -775,6 +830,9 @@ function drawFrame(t) {
   gl.uniform1fv(US.uLightInt, _int); gl.uniform1fv(US.uLightRad, _rad); gl.uniform1fv(US.uLightDiff, _diff);
   gl.uniform1iv(US.uLightType, _typ); gl.uniform2fv(US.uLightDir, _dir); gl.uniform1fv(US.uLightCone, _con);
   gl.uniform1i(US.uRawMode, rawCompare ? 1 : 0);
+  gl.uniform1i(US.uUseNormal, mapsEnabled.normalSrc !== 'auto' ? 1 : 0);
+  gl.uniform1i(US.uUseAlbedo, mapsEnabled.albedo ? 1 : 0);
+  gl.uniform3f(US.uMapMask, mapsEnabled.rough ? 1 : 0, mapsEnabled.spec ? 1 : 0, mapsEnabled.depth ? 1 : 0);
 
   const dt = lastFrameTime > 0 ? Math.min(0.1, Math.max(0.001, t - lastFrameTime)) : 0.016;
   lastFrameTime = t;
@@ -792,9 +850,10 @@ function drawFrame(t) {
     const spDim = unfocus * (state.style.unfocusDim ?? 0.20);
     const diffScale = (state.activeSpeakerId != null && (state.style.focusClearsDiff ?? true)) ? unfocus : 1.0;
 
-    gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, tex.albedo);
+    const nTex = mapsEnabled.normalSrc === 'auto' ? tex.autoNormal : (mapsEnabled.normalSrc === 'n1' ? tex.n1 : (mapsEnabled.normalSrc === 'n2' ? tex.n2 : tex.normal));
+    gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, mapsEnabled.albedo ? tex.albedo : tex.original);
     gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, tex.original);
-    gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_2D, tex.normal);
+    gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_2D, nTex);
     gl.activeTexture(gl.TEXTURE3); gl.bindTexture(gl.TEXTURE_2D, tex.packed);
     const sr = getSpriteRect(sp), bb = tex.bbox;
     const u0 = sp.flipX ? (1.0 - bb[0] - bb[2]) : bb[0];
@@ -1096,13 +1155,33 @@ $('l-diff').addEventListener('input', (e) => { const s = getSelLight(); if (s) {
 $('btn-del-light').addEventListener('click', () => { state.lights = state.lights.filter((l) => l.id !== state.selectedLightId); state.selectedLightId = state.lights[0]?.id ?? null; syncLightsUI(); scheduleSave(); });
 
 $('use-aces').addEventListener('change', (e) => { state.probe.aces = e.target.checked; scheduleSave(); });
+function syncMapsUI() {
+  $('map-normal-src').value = mapsEnabled.normalSrc;
+  $('map-albedo').checked = mapsEnabled.albedo;
+  $('map-rough').checked = mapsEnabled.rough;
+  $('map-spec').checked = mapsEnabled.spec;
+  $('map-depth').checked = mapsEnabled.depth;
+  const allOff = mapsEnabled.normalSrc === 'auto' && !mapsEnabled.albedo && !mapsEnabled.rough && !mapsEnabled.spec && !mapsEnabled.depth;
+  $('btn-nomaps').classList.toggle('active', allOff);
+}
+$('map-normal-src').addEventListener('change', (e) => { mapsEnabled.normalSrc = e.target.value; syncMapsUI(); });
+['albedo', 'rough', 'spec', 'depth'].forEach((k) => {
+  $(`map-${k}`).addEventListener('change', (e) => { mapsEnabled[k] = e.target.checked; syncMapsUI(); });
+});
+$('btn-nomaps').addEventListener('click', () => {
+  const anyOn = mapsEnabled.normalSrc !== 'auto' || mapsEnabled.albedo || mapsEnabled.rough || mapsEnabled.spec || mapsEnabled.depth;
+  const next = !anyOn;
+  mapsEnabled.normalSrc = next ? 'normal' : 'auto';
+  mapsEnabled.albedo = mapsEnabled.rough = mapsEnabled.spec = mapsEnabled.depth = next;
+  syncMapsUI();
+});
 $('btn-raw').addEventListener('click', (e) => { rawCompare = !rawCompare; e.target.classList.toggle('active', rawCompare); });
 $('btn-screen').addEventListener('click', captureScreen);
 $('btn-add-light').addEventListener('click', () => addLight(0.5, 0.5));
 $('btn-add-light-side').addEventListener('click', () => addLight(0.5, 0.5));
 $('btn-gizmos').addEventListener('click', (e) => { state.showGizmos = !state.showGizmos; e.target.textContent = `Маркеры: ${state.showGizmos ? 'ВКЛ' : 'ВЫКЛ'}`; e.target.classList.toggle('active', state.showGizmos); });
 $('btn-drag-sprite').addEventListener('click', (e) => { state.dragSpriteMode = !state.dragSpriteMode; e.target.classList.toggle('active', state.dragSpriteMode); });
-$('btn-reset').addEventListener('click', () => { localStorage.removeItem(STORAGE_KEY); spriteFocusMap.clear(); state = createDefaultState(); syncAllUI(); loadBackground(BG_PRESETS[state.bgKey]); });
+$('btn-reset').addEventListener('click', () => { localStorage.removeItem(STORAGE_KEY); spriteFocusMap.clear(); state = createDefaultState(); syncAllUI(); Promise.all([loadBackground(BG_PRESETS[state.bgKey]), ...state.sprites.map((s) => ensureSpriteSet(s.setKey))]); });
 
 $('btn-export-json').addEventListener('click', () => {
   const b = new Blob([JSON.stringify(state, null, 2)], { type: 'application/json' });

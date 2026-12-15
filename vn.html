@@ -18,6 +18,8 @@
           <span>VN Light-Probe Studio</span>
         </div>
         <div class="hud-actions">
+          <a href="normal-lab.html" class="btn" style="text-decoration:none" title="Открыть генератор Normal Map">🧪 Normal Lab</a>
+          <button id="btn-nomaps" class="btn" title="Сравнить: только 1 original.png + авто-нормаль из альфы (0 доп. карт)">⚡ 1 PNG (без карт)</button>
           <button id="btn-raw" class="btn" title="Сравнить: голый фон + голый спрайт (или удерживай Пробел)">👁 Без света</button>
           <button id="btn-screen" class="btn primary" title="Скрин 1:1 (клавиша S)">📸 Скрин 1:1</button>
           <button id="btn-add-light" class="btn">+ Свет</button>
@@ -252,6 +254,24 @@
             <input type="range" id="sp-unfocus-dim" min="0" max="0.6" step="0.02" value="0.20" />
           </div>
           <div class="control-row"><label>Фокус снимает засвет (Diffusion)</label><input type="checkbox" id="sp-focus-clears" checked /></div>
+        </section>
+
+        <!-- Per-Map A/B Toggles -->
+        <section class="panel">
+          <h3>Карты спрайта (A/B тест)</h3>
+          <div class="control-row">
+            <label>Normal Map</label>
+            <select id="map-normal-src">
+              <option value="normal">ИИ (normal.png)</option>
+              <option value="n1">Прога 1 (original_n.png)</option>
+              <option value="n2">Прога 2 (original_n1.png)</option>
+              <option value="auto">Авто из альфы (0 карт)</option>
+            </select>
+          </div>
+          <div class="control-row"><label>Albedo Map (выкл = ориг)</label><input type="checkbox" id="map-albedo" checked /></div>
+          <div class="control-row"><label>Roughness Map</label><input type="checkbox" id="map-rough" checked /></div>
+          <div class="control-row"><label>Specular Map</label><input type="checkbox" id="map-spec" checked /></div>
+          <div class="control-row"><label>Depth Map</label><input type="checkbox" id="map-depth" checked /></div>
         </section>
       </div>
     </aside>

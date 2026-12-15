@@ -1,0 +1,149 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>VN Normal Lab — Генератор 2D Normal Map</title>
+  <link rel="stylesheet" href="vn.css" />
+</head>
+<body>
+  <div id="app">
+    <main id="viewport-wrap">
+      <canvas id="gl-canvas"></canvas>
+      <canvas id="overlay-canvas"></canvas>
+
+      <div id="hud-top">
+        <div class="hud-pill">
+          <span class="dot"></span>
+          <span>VN Normal Lab</span>
+        </div>
+        <div class="hud-actions">
+          <a href="vn.html" class="btn" style="text-decoration:none">← В студию сцены</a>
+          <button id="btn-view-mode" class="btn active" title="Переключить: Живой свет / Карта Normal Map">💡 Живой свет</button>
+          <button id="btn-download" class="btn primary" title="Скачать готовую normal.png в исходном разрешении">💾 Скачать normal.png</button>
+        </div>
+      </div>
+
+      <div id="hud-bottom">
+        <div class="hint">
+          <b>Двигай мышь</b> — двигать лампу • <b>Колесо</b> — глубина Z лампы • <b>Drag &amp; Drop</b> любого PNG спрайта
+        </div>
+        <div id="bg-bar">
+          <button class="chip active" data-sp="sprite">Такашима</button>
+          <button class="chip" data-sp="sprite2">Персонаж 2</button>
+        </div>
+      </div>
+
+      <div id="loading-screen">
+        <div class="spinner"></div>
+        <div id="loading-text">Загрузка спрайта...</div>
+      </div>
+
+      <div id="drop-overlay" class="hidden">
+        <div class="drop-box">
+          <h2>Отпустите PNG-спрайт</h2>
+          <p>Нормаль сгенерируется автоматически в реальном времени</p>
+        </div>
+      </div>
+    </main>
+
+    <aside id="sidebar">
+      <div class="sidebar-header">
+        <h2>Normal Lab</h2>
+        <div style="display:flex;gap:4px">
+          <button id="btn-export-json" class="btn small" title="Экспорт пресета JSON">Экспорт</button>
+          <button id="btn-import-json" class="btn small" title="Импорт пресета JSON">Импорт</button>
+          <input type="file" id="file-import-json" accept=".json" style="display:none" />
+        </div>
+      </div>
+
+      <div class="sidebar-scroll">
+        <!-- Source & Compare -->
+        <section class="panel">
+          <h3>Сравнение (A/B)</h3>
+          <div class="control-row">
+            <label>Показать карту</label>
+            <select id="compare-src">
+              <option value="gen">✨ Наш генератор</option>
+              <option value="laigter">Эталон: Laigter (original_n)</option>
+              <option value="ai">Эталон: ИИ (normal.png)</option>
+            </select>
+          </div>
+          <button id="btn-auto" class="btn primary" style="width:100%">✨ Авто-подбор под спрайт</button>
+        </section>
+
+        <!-- Generator Controls -->
+        <section class="panel">
+          <h3>Настройки генератора</h3>
+          <div class="slider-row">
+            <div class="slider-head"><label>Объём силуэта (Bevel)</label><span id="val-bevel">0.78</span></div>
+            <input type="range" id="p-bevel" min="0" max="1.6" step="0.02" value="0.78" />
+          </div>
+          <div class="slider-row">
+            <div class="slider-head"><label>Рельеф по яркости (Detail)</label><span id="val-detail">0.62</span></div>
+            <input type="range" id="p-detail" min="0" max="1.6" step="0.02" value="0.62" />
+          </div>
+          <div class="slider-row">
+            <div class="slider-head"><label>Защита лайн-арта</label><span id="val-lineart">0.85</span></div>
+            <input type="range" id="p-lineart" min="0" max="1.0" step="0.02" value="0.85" />
+          </div>
+          <div class="slider-row">
+            <div class="slider-head"><label>Мягкость (Smooth)</label><span id="val-smooth">2.2</span></div>
+            <input type="range" id="p-smooth" min="0.2" max="5.0" step="0.1" value="2.2" />
+          </div>
+          <div class="slider-row">
+            <div class="slider-head"><label>Сглаживание рельефа (Gaussian)</label><span id="val-nblur">2.5</span></div>
+            <input type="range" id="p-nblur" min="0" max="6.0" step="0.1" value="2.5" />
+          </div>
+          <div class="slider-row">
+            <div class="slider-head"><label>Сила / Глубина (Strength)</label><span id="val-strength">1.35</span></div>
+            <input type="range" id="p-strength" min="0.2" max="3.0" step="0.05" value="1.35" />
+          </div>
+        </section>
+
+        <!-- Sculpt Brush -->
+        <section class="panel">
+          <div class="panel-head">
+            <h3>Кисть объёма</h3>
+            <button id="btn-sculpt-clear" class="btn small danger">Сбросить</button>
+          </div>
+          <div style="display:flex;gap:4px;flex-wrap:wrap">
+            <button class="btn small active" data-tool="light">💡 Лампа</button>
+            <button class="btn small" data-tool="raise">🖌 Выпуклость</button>
+            <button class="btn small" data-tool="lower">🕳 Впадина</button>
+            <button class="btn small" data-tool="erase">🧽 Стереть</button>
+          </div>
+          <div class="slider-row">
+            <div class="slider-head"><label>Размер кисти</label><span id="val-bsize">36</span></div>
+            <input type="range" id="b-size" min="8" max="120" step="2" value="36" />
+          </div>
+          <div class="slider-row">
+            <div class="slider-head"><label>Сила кисти</label><span id="val-bstr">0.35</span></div>
+            <input type="range" id="b-str" min="0.05" max="1.0" step="0.05" value="0.35" />
+          </div>
+        </section>
+
+        <!-- Preview Light -->
+        <section class="panel">
+          <h3>Тестовый свет</h3>
+          <div class="control-row"><label>Цвет лампы</label><input type="color" id="l-color" value="#ffaa55" /></div>
+          <div class="slider-row">
+            <div class="slider-head"><label>Яркость лампы</label><span id="val-l-int">2.60</span></div>
+            <input type="range" id="l-int" min="0.5" max="5.0" step="0.05" value="2.60" />
+          </div>
+          <div class="slider-row">
+            <div class="slider-head"><label>Глубина лампы (Z)</label><span id="val-l-z">0.72</span></div>
+            <input type="range" id="l-z" min="0.15" max="1.2" step="0.01" value="0.72" />
+          </div>
+          <div class="slider-row">
+            <div class="slider-head"><label>Фоновый свет (Ambient)</label><span id="val-amb">0.32</span></div>
+            <input type="range" id="l-amb" min="0.05" max="0.9" step="0.02" value="0.32" />
+          </div>
+        </section>
+      </div>
+    </aside>
+  </div>
+
+  <script src="normal-lab.js"></script>
+</body>
+</html>
