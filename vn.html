@@ -88,6 +88,54 @@
             <div class="slider-head"><label>Мягкий Bloom (свечение)</label><span id="val-bloom">0.25</span></div>
             <input type="range" id="bloom" min="0" max="1.2" step="0.02" value="0.25" />
           </div>
+          <div class="control-row">
+            <label>Кино-профиль (LUT)</label>
+            <select id="lut-mode">
+              <option value="0">Выкл (Оригинал)</option>
+              <option value="1">Kodak 2383 (Тёплое кино)</option>
+              <option value="2">Fuji Eterna (Аниме-плёнка)</option>
+              <option value="3">Ностальгия (19 век)</option>
+              <option value="4">Сумерки / Холод</option>
+            </select>
+          </div>
+          <div class="slider-row">
+            <div class="slider-head"><label>Сила LUT</label><span id="val-lut-str">0.50</span></div>
+            <input type="range" id="lut-str" min="0" max="1" step="0.02" value="0.50" />
+          </div>
+          <div class="control-row">
+            <label>Атмосферные частицы</label>
+            <select id="pt-mode">
+              <option value="off">Выкл</option>
+              <option value="dust">Пыль в лучах</option>
+              <option value="snow">Снег (2 слоя)</option>
+              <option value="rain">Дождь</option>
+              <option value="embers">Искры / Пепел</option>
+            </select>
+          </div>
+          <div id="pt-box" class="hidden" style="display:flex;flex-direction:column;gap:7px;padding-top:4px;border-top:1px solid var(--border)">
+            <div class="slider-row">
+              <div class="slider-head"><label>Плотность</label><span id="val-pt-amt">0.70</span></div>
+              <input type="range" id="pt-amt" min="0.1" max="2.0" step="0.05" value="0.70" />
+            </div>
+            <div class="slider-row">
+              <div class="slider-head"><label>Размер частиц</label><span id="val-pt-size">1.00</span></div>
+              <input type="range" id="pt-size" min="0.3" max="2.5" step="0.05" value="1.00" />
+            </div>
+            <div class="slider-row">
+              <div class="slider-head"><label>Скорость</label><span id="val-pt-speed">1.00</span></div>
+              <input type="range" id="pt-speed" min="0.1" max="2.5" step="0.05" value="1.00" />
+            </div>
+            <div class="slider-row">
+              <div class="slider-head"><label>Ветер (наклон)</label><span id="val-pt-wind">0.00</span></div>
+              <input type="range" id="pt-wind" min="-2.0" max="2.0" step="0.05" value="0.00" />
+            </div>
+            <div class="slider-row">
+              <div class="slider-head"><label>Яркость / Прозрачность</label><span id="val-pt-alpha">1.00</span></div>
+              <input type="range" id="pt-alpha" min="0.1" max="1.6" step="0.05" value="1.00" />
+            </div>
+            <div class="control-row"><label>Базовый цвет</label><input type="color" id="pt-color" value="#ebf0fa" /></div>
+            <div class="control-row"><label>Ловить цвет ламп</label><input type="checkbox" id="pt-lit" checked /></div>
+          </div>
           <div class="control-row"><label>ACES тонемаппинг (кино)</label><input type="checkbox" id="use-aces" /></div>
         </section>
 
@@ -178,6 +226,14 @@
                 <option value="sprite2">Персонаж 2 (sprite2)</option>
               </select>
             </div>
+            <div class="control-row">
+              <label>Своя Normal Map</label>
+              <div style="display:flex;gap:4px">
+                <button id="btn-sp-load-norm" class="btn small">📁 Загрузить</button>
+                <button id="btn-sp-clear-norm" class="btn small danger hidden" title="Сбросить свою Normal Map">✕</button>
+                <input type="file" id="file-sp-norm" accept="image/*" style="display:none" />
+              </div>
+            </div>
             <div class="control-row"><label>Отзеркалить (Flip X)</label><input type="checkbox" id="sp-flipx" /></div>
             <div class="slider-row">
               <div class="slider-head"><label>Позиция X</label><span id="val-sp-x">0.44</span></div>
@@ -222,6 +278,10 @@
             <input type="range" id="sp-tint" min="0" max="1" step="0.05" value="0.35" />
           </div>
           <div class="slider-row">
+            <div class="slider-head"><label>Подкраска контура (Lineart)</label><span id="val-sp-line">0.55</span></div>
+            <input type="range" id="sp-line" min="0" max="1.2" step="0.05" value="0.55" />
+          </div>
+          <div class="slider-row">
             <div class="slider-head"><label>Сила Specular</label><span id="val-sp-spec">1.00</span></div>
             <input type="range" id="sp-spec" min="0" max="2.5" step="0.05" value="1.00" />
           </div>
@@ -263,6 +323,7 @@
             <label>Normal Map</label>
             <select id="map-normal-src">
               <option value="normal">ИИ (normal.png)</option>
+              <option value="lab">✨ Из Normal Lab</option>
               <option value="n1">Прога 1 (original_n.png)</option>
               <option value="n2">Прога 2 (original_n1.png)</option>
               <option value="auto">Авто из альфы (0 карт)</option>

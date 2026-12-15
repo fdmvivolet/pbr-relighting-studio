@@ -136,7 +136,8 @@ void main() {
   float cylY = clamp(-rel.y, -1.0, 1.0) * 0.12 * uBevel;
 
   vec3 N = normalize(vec3(-gx * uStrength * 1.45 + cylX, gy * uStrength * 1.45 + cylY, 1.0));
-  fragColor = vec4(N * 0.5 + 0.5, 1.0);
+  float hCenter = clamp(sampleHeight(vUv) * 0.65, 0.0, 1.0);
+  fragColor = vec4(N * 0.5 + 0.5, hCenter);
 }
 `;
 
@@ -154,6 +155,7 @@ void main() {
   if (c0.a < 0.05) { fragColor = vec4(n0 * 0.5 + 0.5, 1.0); return; }
 
   vec3 nSum = vec3(0.0);
+  float hSum = 0.0;
   float wSum = 0.0;
   for (int dy = -2; dy <= 2; dy++) {
     for (int dx = -2; dx <= 2; dx++) {
@@ -164,17 +166,19 @@ void main() {
       float gSpace = exp(-dot(off, off) * 0.28);
       vec3 dc = sc.rgb - c0.rgb;
       float gColor = exp(-dot(dc, dc) * 14.0);
-      vec3 sn = texture(uSrc, uv).rgb * 2.0 - 1.0;
+      vec4 sn = texture(uSrc, uv);
       float w = gSpace * gColor * sc.a;
-      nSum += sn * w;
+      nSum += (sn.rgb * 2.0 - 1.0) * w;
+      hSum += sn.a * w;
       wSum += w;
     }
   }
   vec3 nOut = (wSum > 0.0001) ? normalize(nSum / wSum) : n0;
+  float hOut = (wSum > 0.0001) ? (hSum / wSum) : texture(uSrc, vUv).a;
   // Z-protection: never let smoothing pull front-facing Z downward
   nOut.z = max(nOut.z, n0.z * 0.92);
   nOut = normalize(nOut);
-  fragColor = vec4(nOut * 0.5 + 0.5, 1.0);
+  fragColor = vec4(nOut * 0.5 + 0.5, hOut);
 }
 `;
 
@@ -198,12 +202,16 @@ vec3 toLin(vec3 c) { return pow(max(c, vec3(0.0)), vec3(2.2)); }
 void main() {
   vec4 orig = texture(uOrig, vUv);
   if (orig.a < 0.03) discard;
-  vec3 nSamp = texture(uNorm, vUv).rgb;
+  vec4 nSamp = texture(uNorm, vUv);
   if (uViewNormal == 1) {
-    fragColor = vec4(nSamp, orig.a);
+    fragColor = vec4(nSamp.rgb, orig.a);
     return;
   }
-  vec3 N = normalize(nSamp * 2.0 - 1.0);
+  if (uViewNormal == 2) {
+    fragColor = vec4(vec3(nSamp.a), orig.a);
+    return;
+  }
+  vec3 N = normalize(nSamp.rgb * 2.0 - 1.0);
   vec3 albedo = toLin(orig.rgb);
   vec3 fragPos = vec3(vSceneUv.x * uAspect, 1.0 - vSceneUv.y, 0.52);
   vec3 toL = uLightPos - fragPos;
@@ -310,7 +318,18 @@ const sculptCanvas = document.createElement('canvas');
 sculptCanvas.width = SCULPT_SIZE; sculptCanvas.height = SCULPT_SIZE;
 const sculptCtx = sculptCanvas.getContext('2d');
 const sculptTex = gl.createTexture();
+const sculptUndoStack = [];
+function pushSculptUndo() {
+  sculptUndoStack.push(sculptCtx.getImageData(0, 0, SCULPT_SIZE, SCULPT_SIZE));
+  if (sculptUndoStack.length > 20) sculptUndoStack.shift();
+}
+function undoSculpt() {
+  if (!sculptUndoStack.length) return;
+  sculptCtx.putImageData(sculptUndoStack.pop(), 0, 0);
+  uploadSculpt();
+}
 function clearSculpt() {
+  sculptUndoStack.length = 0;
   sculptCtx.fillStyle = '#808080';
   sculptCtx.fillRect(0, 0, SCULPT_SIZE, SCULPT_SIZE);
   uploadSculpt();
@@ -564,7 +583,7 @@ function render() {
     gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, activeNorm);
     gl.uniform1i(UPrev.uOrig, 0); gl.uniform1i(UPrev.uNorm, 1);
     gl.uniform4f(UPrev.uRect, sx, sy, sw, sh);
-    gl.uniform1i(UPrev.uViewNormal, state.viewMode === 'normal' ? 1 : 0);
+    gl.uniform1i(UPrev.uViewNormal, state.viewMode === 'normal' ? 1 : (state.viewMode === 'depth' ? 2 : 0));
     gl.uniform1f(UPrev.uAspect, viewAspect);
     gl.uniform3f(UPrev.uLightPos, state.light.x * viewAspect, 1.0 - state.light.y, state.light.z);
     const lc = hexToLin(state.light.color);
@@ -586,10 +605,13 @@ function render() {
   requestAnimationFrame(render);
 }
 
-// ---------------- Export Full-Res normal.png ----------------
-function downloadNormalPng() {
-  if (!ready) return;
-  const fw = spriteInfo.w, fh = spriteInfo.h;
+// ---------------- Export Full-Res normal.png / depth.png ----------------
+function renderExportCanvas(mode = 'normal', maxDim = 0) {
+  let fw = spriteInfo.w, fh = spriteInfo.h;
+  if (maxDim > 0 && Math.max(fw, fh) > maxDim) {
+    const s = maxDim / Math.max(fw, fh);
+    fw = Math.round(fw * s); fh = Math.round(fh * s);
+  }
   const pFull = createFbo(fw, fh, true);
   const nFull = createFbo(fw, fh, false);
   const tFull = createFbo(fw, fh, false);
@@ -606,17 +628,49 @@ function downloadNormalPng() {
   const out = document.createElement('canvas'); out.width = fw; out.height = fh;
   const ctx = out.getContext('2d');
   const imgData = ctx.createImageData(fw, fh);
-  // Flip Y back from WebGL bottom-up readPixels
   for (let y = 0; y < fh; y++) {
-    const srcOff = (fh - 1 - y) * fw * 4;
-    imgData.data.set(px.subarray(srcOff, srcOff + fw * 4), y * fw * 4);
+    const srcOff = y * fw * 4;
+    const dstOff = y * fw * 4;
+    if (mode === 'depth') {
+      for (let x = 0; x < fw; x++) {
+        const d = px[srcOff + x * 4 + 3];
+        imgData.data[dstOff + x * 4] = d;
+        imgData.data[dstOff + x * 4 + 1] = d;
+        imgData.data[dstOff + x * 4 + 2] = d;
+        imgData.data[dstOff + x * 4 + 3] = 255;
+      }
+    } else {
+      for (let x = 0; x < fw; x++) {
+        imgData.data[dstOff + x * 4]     = px[srcOff + x * 4];
+        imgData.data[dstOff + x * 4 + 1] = px[srcOff + x * 4 + 1];
+        imgData.data[dstOff + x * 4 + 2] = px[srcOff + x * 4 + 2];
+        imgData.data[dstOff + x * 4 + 3] = 255;
+      }
+    }
   }
   ctx.putImageData(imgData, 0, 0);
+  return out;
+}
+
+function downloadMapPng(mode = 'normal', customName = null) {
+  if (!ready) return;
+  const out = renderExportCanvas(mode);
   out.toBlob((b) => {
     const a = document.createElement('a'); a.href = URL.createObjectURL(b);
-    a.download = `normal_${state.spriteKey}_${Date.now()}.png`; a.click();
+    a.download = customName || `${mode}_${state.spriteKey}_${Date.now()}.png`; a.click();
     setTimeout(() => URL.revokeObjectURL(a.href), 2000);
   }, 'image/png');
+}
+
+function sendToVnStudio() {
+  if (!ready) return;
+  const out = renderExportCanvas('normal', 1024);
+  try {
+    localStorage.setItem(`vn_lab_normal_${state.spriteKey}`, out.toDataURL('image/png'));
+    window.location.href = 'vn.html';
+  } catch (err) {
+    alert('Слишком большой файл для localStorage — используй Скачать Normal.');
+  }
 }
 
 // ---------------- Interaction & UI ----------------
@@ -625,7 +679,7 @@ overlayCanvas.addEventListener('mousedown', (e) => {
   if (e.button === 2) { draggingLight = true; moveLight(e); return; }
   if (e.button !== 0) return;
   if (activeTool === 'light') { draggingLight = true; moveLight(e); }
-  else { painting = true; paintSculpt(e); }
+  else { pushSculptUndo(); painting = true; paintSculpt(e); }
 });
 window.addEventListener('mousemove', (e) => {
   if (draggingLight) moveLight(e);
@@ -671,14 +725,28 @@ let dragCnt = 0;
 window.addEventListener('dragenter', (e) => { e.preventDefault(); dragCnt++; dropOverlay.classList.remove('hidden'); });
 window.addEventListener('dragover', (e) => e.preventDefault());
 window.addEventListener('dragleave', () => { dragCnt--; if (dragCnt <= 0) { dragCnt = 0; dropOverlay.classList.add('hidden'); } });
-window.addEventListener('drop', (e) => {
+window.addEventListener('drop', async (e) => {
   e.preventDefault(); dragCnt = 0; dropOverlay.classList.add('hidden');
-  const f = Array.from(e.dataTransfer.files).find((x) => x.type.startsWith('image/'));
-  if (!f) return;
-  const url = URL.createObjectURL(f);
-  state.spriteKey = f.name.replace(/\.[^.]+$/, '');
-  state.compareSrc = 'gen';
-  loadSprite(url).then(() => { URL.revokeObjectURL(url); autoTuneParams(); });
+  const files = Array.from(e.dataTransfer.files).filter((x) => x.type.startsWith('image/'));
+  if (!files.length) return;
+  if (files.length === 1) {
+    const url = URL.createObjectURL(files[0]);
+    state.spriteKey = files[0].name.replace(/\.[^.]+$/, '');
+    state.compareSrc = 'gen';
+    loadSprite(url).then(() => { URL.revokeObjectURL(url); autoTuneParams(); });
+  } else {
+    // Batch mode: process all dropped PNGs and download *_normal.png
+    for (const f of files) {
+      const url = URL.createObjectURL(f);
+      const base = f.name.replace(/\.[^.]+$/, '');
+      state.spriteKey = base;
+      await loadSprite(url);
+      URL.revokeObjectURL(url);
+      autoTuneParams();
+      downloadMapPng('normal', `${base}_normal.png`);
+      await new Promise((r) => setTimeout(r, 250));
+    }
+  }
 });
 
 const $ = (id) => document.getElementById(id);
@@ -702,6 +770,7 @@ bind('l-amb', 'val-amb', () => state.light.ambient, (v) => (state.light.ambient 
 $('l-color').addEventListener('input', (e) => { state.light.color = e.target.value; saveState(); });
 $('compare-src').addEventListener('change', (e) => { state.compareSrc = e.target.value; });
 $('btn-auto').addEventListener('click', autoTuneParams);
+$('btn-sculpt-undo').addEventListener('click', undoSculpt);
 $('btn-sculpt-clear').addEventListener('click', clearSculpt);
 $('b-size').addEventListener('input', (e) => { brushSize = +e.target.value; $('val-bsize').textContent = brushSize; });
 $('b-str').addEventListener('input', (e) => { brushStr = +e.target.value; $('val-bstr').textContent = brushStr.toFixed(2); });
@@ -712,10 +781,15 @@ document.querySelectorAll('[data-tool]').forEach((btn) => {
     activeTool = btn.dataset.tool;
   });
 });
-$('btn-download').addEventListener('click', downloadNormalPng);
+$('btn-send-vn').addEventListener('click', sendToVnStudio);
+$('btn-download').addEventListener('click', () => downloadMapPng('normal'));
+$('btn-download-depth').addEventListener('click', () => downloadMapPng('depth'));
 $('btn-view-mode').addEventListener('click', (e) => {
-  state.viewMode = state.viewMode === 'lit' ? 'normal' : 'lit';
-  e.target.textContent = state.viewMode === 'lit' ? '💡 Живой свет' : '🗺 Карта Normal';
+  state.viewMode = state.viewMode === 'lit' ? 'normal' : (state.viewMode === 'normal' ? 'depth' : 'lit');
+  e.target.textContent = state.viewMode === 'lit' ? '💡 Живой свет' : (state.viewMode === 'normal' ? '🗺 Карта Normal' : '🌫 Карта Depth');
+});
+window.addEventListener('keydown', (e) => {
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') { e.preventDefault(); undoSculpt(); }
 });
 
 $('btn-export-json').addEventListener('click', () => {

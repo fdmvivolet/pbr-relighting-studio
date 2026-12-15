@@ -39,7 +39,7 @@ function createDefaultState() {
     bgKey: 'room',
     showGizmos: true,
     dragSpriteMode: true,
-    probe: { strength: 1.0, dir: 1.15, exposure: 1.10, bloom: 0.25, aces: false },
+    probe: { strength: 1.0, dir: 1.15, exposure: 1.10, bloom: 0.25, aces: false, lutMode: 0, lutStr: 0.50, particles: 'off', ptAmt: 0.70, ptSize: 1.0, ptSpeed: 1.0, ptWind: 0.0, ptAlpha: 1.0, ptColor: '#ebf0fa', ptLit: true },
     lights: [
       { id: 1, enabled: true, type: 'point', x: 0.78, y: 0.56, z: 0.55, color: '#ffaa55', intensity: 1.8, bgGlow: 0.35, radius: 0.55, bgRadius: 0.35, angle: 90, cone: 55, flicker: 0.12, diffusion: 0.0 },
     ],
@@ -51,7 +51,7 @@ function createDefaultState() {
     selectedSpriteId: 1,
     activeSpeakerId: null,
     nextSpriteId: 2,
-    style: { origBlend: 0.85, toon: 0.55, rim: 0.65, lightWrap: 0.45, shadowTint: 0.35, spec: 1.0, sss: 0.40, normalStr: 1.00, normalSoft: 2.5, breathing: 0.40, shadow: 0.45, unfocusBlur: 1.8, unfocusDim: 0.20, focusClearsDiff: true },
+    style: { origBlend: 0.85, toon: 0.55, rim: 0.65, lightWrap: 0.45, shadowTint: 0.35, lineTint: 0.55, spec: 1.0, sss: 0.40, normalStr: 1.00, normalSoft: 2.5, breathing: 0.40, shadow: 0.45, unfocusBlur: 1.8, unfocusDim: 0.20, focusClearsDiff: true },
   };
 }
 
@@ -193,6 +193,7 @@ uniform float uToon;
 uniform float uRim;
 uniform float uLightWrap;
 uniform float uShadowTint;
+uniform float uLineTint;
 
 uniform float uProbeStrength;
 uniform float uProbeDir;
@@ -359,6 +360,7 @@ void main() {
   float a = roughness * roughness;
   float a2 = a * a;
   vec3 albedoOverPi = albedo * 0.318309886;
+  vec3 dynLightAccum = vec3(0.0);
 
   for (int i = 0; i < MAX_LIGHTS; i++) {
     if (i >= uLightCount) break;
@@ -394,6 +396,7 @@ void main() {
       float D = a2 / max(PI * denom * denom, 0.0001);
       vec3 spec = F0 * (D * 0.25) * edgeMask;
       color += (albedoOverPi * NdotL + spec * rawNdotL) * lCol * PI;
+      dynLightAccum += lCol * NdotL;
     }
     if (uRim > 0.01) {
       float behind = clamp(0.65 - L.z, 0.0, 1.0);
@@ -409,6 +412,13 @@ void main() {
     }
   }
 
+  // Colored Lineart: softly tints dark anime outlines in lit areas (KyoAni / Shinkai look)
+  if (uLineTint > 0.005) {
+    float origLum = dot(baseRgb, vec3(0.299, 0.587, 0.114));
+    float lineMask = smoothstep(0.24, 0.04, origLum) * edgeMask;
+    vec3 tintLight = probeIrrad * 0.45 + dynLightAccum * 0.9;
+    color += tintLight * (lineMask * uLineTint * 0.18);
+  }
   // Subtle shadow-only atmospheric haze (never blows out highlights)
   float cLum = dot(color, vec3(0.299, 0.587, 0.114));
   color += veilGlare * clamp(1.0 - cLum * 1.2, 0.0, 1.0);
@@ -455,8 +465,35 @@ uniform sampler2D uScene;
 uniform sampler2D uBloomTex;
 uniform int uRawMode;
 uniform int uUseAces;
+uniform int uLutMode;
+uniform float uLutStr;
 out vec4 fragColor;
 vec3 aces(vec3 x) { return clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), 0.0, 1.0); }
+
+vec3 applyFilmLut(vec3 c, int mode) {
+  float l = dot(c, vec3(0.299, 0.587, 0.114));
+  float sh = smoothstep(0.55, 0.05, l);
+  float hi = smoothstep(0.45, 0.95, l);
+  vec3 g = c;
+  if (mode == 1) { // Kodak 2383 (warm golden highlights, cool teal shadows)
+    g = mix(g, g * vec3(0.86, 0.96, 1.12), sh * 0.55);
+    g = mix(g, g * vec3(1.08, 1.01, 0.90), hi * 0.55);
+    g = smoothstep(vec3(0.015), vec3(0.985), g);
+  } else if (mode == 2) { // Fuji Eterna (soft pastel anime film)
+    g = mix(vec3(l), g, 0.90);
+    g = mix(g, g * vec3(0.92, 1.04, 1.06) + vec3(0.01, 0.018, 0.02), sh * 0.65);
+    g = mix(g, g * vec3(1.03, 1.01, 0.96), hi * 0.45);
+  } else if (mode == 3) { // Nostalgia (warm 19th-century oil)
+    g = mix(vec3(l), g, 0.82);
+    g = g * vec3(1.06, 0.99, 0.87) + vec3(0.018, 0.010, 0.0);
+  } else if (mode == 4) { // Dusk / Cold Noir
+    g = mix(vec3(l), g, 0.84);
+    g = mix(g, g * vec3(0.82, 0.92, 1.18), sh * 0.70);
+    g = mix(g, g * vec3(0.96, 0.98, 1.05), hi * 0.40);
+  }
+  return clamp(g, 0.0, 1.0);
+}
+
 void main() {
   vec3 col = texture(uScene, vUv).rgb;
   if (uRawMode == 1) {
@@ -466,6 +503,9 @@ void main() {
   col += texture(uBloomTex, vUv).rgb;
   col = (uUseAces == 1) ? aces(col) : clamp(col, 0.0, 1.0);
   col = pow(col, vec3(1.0 / 2.2));
+  if (uLutMode > 0 && uLutStr > 0.005) {
+    col = mix(col, applyFilmLut(col, uLutMode), uLutStr);
+  }
   fragColor = vec4(col, 1.0);
 }
 `;
@@ -512,7 +552,7 @@ gl.useProgram(bgProg); gl.uniform1i(UB.uBgTex, 0);
 
 const US = {};
 ['uRect', 'uUvRect', 'uAlbedo', 'uOriginal', 'uNormal', 'uPacked', 'uProbeTex', 'uAspect', 'uSpriteZ', 'uTime', 'uFlipX', 'uBreathing',
-  'uOrigBlend', 'uNormalStrength', 'uNormalSoft', 'uSpecStrength', 'uSss', 'uToon', 'uRim', 'uLightWrap', 'uShadowTint', 'uProbeStrength', 'uProbeDir', 'uProbeExposure',
+  'uOrigBlend', 'uNormalStrength', 'uNormalSoft', 'uSpecStrength', 'uSss', 'uToon', 'uRim', 'uLightWrap', 'uShadowTint', 'uLineTint', 'uProbeStrength', 'uProbeDir', 'uProbeExposure',
   'uLightCount', 'uLightPos', 'uLightColor', 'uLightInt', 'uLightRad', 'uLightDiff', 'uLightType', 'uLightDir', 'uLightCone', 'uSpriteBlur', 'uSpriteDim', 'uDiffScale', 'uBaseLod', 'uRawMode', 'uUseNormal', 'uUseAlbedo', 'uMapMask']
   .forEach((n) => (US[n] = gl.getUniformLocation(spriteProg, n)));
 gl.useProgram(spriteProg);
@@ -524,7 +564,7 @@ gl.useProgram(brightProg); gl.uniform1i(UBr.uSrc, 0);
 const UBl = { uSrc: gl.getUniformLocation(blurProg, 'uSrc'), uDir: gl.getUniformLocation(blurProg, 'uDir') };
 gl.useProgram(blurProg); gl.uniform1i(UBl.uSrc, 0);
 
-const UP = { uScene: gl.getUniformLocation(postProg, 'uScene'), uBloomTex: gl.getUniformLocation(postProg, 'uBloomTex'), uRawMode: gl.getUniformLocation(postProg, 'uRawMode'), uUseAces: gl.getUniformLocation(postProg, 'uUseAces') };
+const UP = { uScene: gl.getUniformLocation(postProg, 'uScene'), uBloomTex: gl.getUniformLocation(postProg, 'uBloomTex'), uRawMode: gl.getUniformLocation(postProg, 'uRawMode'), uUseAces: gl.getUniformLocation(postProg, 'uUseAces'), uLutMode: gl.getUniformLocation(postProg, 'uLutMode'), uLutStr: gl.getUniformLocation(postProg, 'uLutStr') };
 gl.useProgram(postProg); gl.uniform1i(UP.uScene, 0); gl.uniform1i(UP.uBloomTex, 1);
 
 const blackTex = gl.createTexture();
@@ -679,9 +719,10 @@ function buildAutoNormalFromAlpha(img) {
 async function ensureSpriteSet(key) {
   if (loadedSprites[key]) return loadedSprites[key];
   const s = SPRITE_SETS[key] || SPRITE_SETS.sprite;
-  const loadOpt = (url) => loadImg(url).catch(() => null);
-  const [alb, orig, norm, n1, n2, rough, spec, depth] = await Promise.all([
-    loadImg(s.albedo), loadImg(s.original), loadImg(s.normal), loadOpt(s.n1), loadOpt(s.n2),
+  const loadOpt = (url) => (url ? loadImg(url).catch(() => null) : Promise.resolve(null));
+  const labData = localStorage.getItem(`vn_lab_normal_${key}`);
+  const [alb, orig, norm, labImg, n1, n2, rough, spec, depth] = await Promise.all([
+    loadImg(s.albedo), loadImg(s.original), loadImg(s.normal), loadOpt(labData), loadOpt(s.n1), loadOpt(s.n2),
     loadImg(s.roughness), loadImg(s.specular), loadImg(s.depth),
   ]);
   const normTex = createTex(norm, true);
@@ -689,6 +730,7 @@ async function ensureSpriteSet(key) {
     albedo: createTex(alb, true),
     original: createTex(orig, true),
     normal: normTex,
+    lab: labImg ? createTex(labImg, true) : normTex,
     n1: n1 ? createTex(n1, true) : normTex,
     n2: n2 ? createTex(n2, true) : normTex,
     autoNormal: buildAutoNormalFromAlpha(orig),
@@ -728,6 +770,7 @@ const _dir = new Float32Array(MAX_LIGHTS * 2);
 const _con = new Float32Array(MAX_LIGHTS);
 const _feet = new Float32Array(8);
 const spriteFocusMap = new Map();
+const customSpriteNormals = new Map();
 let lastFrameTime = 0;
 let rawCompare = false;
 const mapsEnabled = { normalSrc: 'normal', albedo: true, rough: true, spec: true, depth: true };
@@ -822,6 +865,7 @@ function drawFrame(t) {
   gl.uniform1f(US.uRim, state.style.rim);
   gl.uniform1f(US.uLightWrap, state.style.lightWrap ?? 0.45);
   gl.uniform1f(US.uShadowTint, state.style.shadowTint ?? 0.35);
+  gl.uniform1f(US.uLineTint, state.style.lineTint ?? 0.55);
   gl.uniform1f(US.uProbeStrength, state.probe.strength);
   gl.uniform1f(US.uProbeDir, state.probe.dir);
   gl.uniform1f(US.uProbeExposure, state.probe.exposure);
@@ -850,7 +894,11 @@ function drawFrame(t) {
     const spDim = unfocus * (state.style.unfocusDim ?? 0.20);
     const diffScale = (state.activeSpeakerId != null && (state.style.focusClearsDiff ?? true)) ? unfocus : 1.0;
 
-    const nTex = mapsEnabled.normalSrc === 'auto' ? tex.autoNormal : (mapsEnabled.normalSrc === 'n1' ? tex.n1 : (mapsEnabled.normalSrc === 'n2' ? tex.n2 : tex.normal));
+    const customN = customSpriteNormals.get(sp.id);
+    const nTex = customN || (mapsEnabled.normalSrc === 'auto' ? tex.autoNormal
+      : (mapsEnabled.normalSrc === 'lab' ? tex.lab
+      : (mapsEnabled.normalSrc === 'n1' ? tex.n1
+      : (mapsEnabled.normalSrc === 'n2' ? tex.n2 : tex.normal))));
     gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, mapsEnabled.albedo ? tex.albedo : tex.original);
     gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, tex.original);
     gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_2D, nTex);
@@ -899,15 +947,107 @@ function drawFrame(t) {
   gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, useBloom ? bloomTex : blackTex);
   gl.uniform1i(UP.uRawMode, rawCompare ? 1 : 0);
   gl.uniform1i(UP.uUseAces, state.probe.aces ? 1 : 0);
+  gl.uniform1i(UP.uLutMode, state.probe.lutMode ?? 0);
+  gl.uniform1f(UP.uLutStr, state.probe.lutStr ?? 0.50);
   gl.drawArrays(gl.TRIANGLES, 0, 6);
 }
 
 function sceneToScreen(u, v) { return { x: sceneRect.x + u * sceneRect.w, y: sceneRect.y + v * sceneRect.h }; }
 function screenToScene(sx, sy) { return { u: (sx - sceneRect.x) / sceneRect.w, v: (sy - sceneRect.y) / sceneRect.h }; }
 
-function drawOverlay() {
+// ---------------- Atmospheric Particles (2-layer depth + light-reactive) ----------------
+const MAX_PT = 200;
+const particles = Array.from({ length: MAX_PT }, (_, i) => ({
+  x: Math.random(), y: Math.random(),
+  z: (i < 44) ? (0.75 + Math.random() * 0.25) : (0.15 + Math.random() * 0.55),
+  phase: Math.random() * Math.PI * 2,
+  speed: 0.6 + Math.random() * 0.8,
+  size: 0.7 + Math.random() * 0.7,
+}));
+
+function drawParticles(ctx, ox, oy, rw, rh, dt, t) {
+  const mode = state.probe.particles || 'off';
+  if (mode === 'off' || rawCompare) return;
+  const count = Math.min(MAX_PT, Math.round(MAX_PT * (state.probe.ptAmt ?? 0.70) / 2.0));
+  const szMul = state.probe.ptSize ?? 1.0;
+  const spMul = state.probe.ptSpeed ?? 1.0;
+  const wind = state.probe.ptWind ?? 0.0;
+  const alMul = state.probe.ptAlpha ?? 1.0;
+  const useLit = state.probe.ptLit ?? true;
+  const baseHex = state.probe.ptColor || '#ebf0fa';
+  const bn = parseInt(baseHex.slice(1), 16);
+  const br0 = (bn >> 16) & 255, bg0 = (bn >> 8) & 255, bb0 = bn & 255;
+
+  ctx.save();
+  ctx.beginPath(); ctx.rect(ox, oy, rw, rh); ctx.clip();
+
+  for (let i = 0; i < count; i++) {
+    const p = particles[i];
+    const sp = p.speed * (0.45 + p.z * 0.85) * spMul;
+    const wPush = wind * 0.14 * dt * sp;
+    if (mode === 'dust') {
+      p.x += Math.sin(t * 0.35 + p.phase) * 0.008 * dt * sp + wPush * 0.4;
+      p.y += (Math.cos(t * 0.28 + p.phase) * 0.006 - 0.004) * dt * sp;
+    } else if (mode === 'snow') {
+      p.x += (Math.sin(t * 0.9 + p.phase) * 0.025 + 0.012) * dt * sp + wPush;
+      p.y += 0.085 * dt * sp;
+    } else if (mode === 'rain') {
+      p.x += (-0.10 + wind * 0.22) * dt * sp;
+      p.y += 1.15 * dt * sp;
+    } else if (mode === 'embers') {
+      p.x += Math.sin(t * 1.4 + p.phase) * 0.03 * dt * sp + wPush * 0.6;
+      p.y -= 0.09 * dt * sp;
+    }
+    if (p.x < -0.05) p.x += 1.10; else if (p.x > 1.05) p.x -= 1.10;
+    if (p.y < -0.05) p.y += 1.10; else if (p.y > 1.05) p.y -= 1.10;
+
+    const sx = ox + p.x * rw, sy = oy + p.y * rh;
+    let lr = br0, lg = bg0, lb = bb0, lBoost = 0;
+    if (mode === 'embers' && baseHex === '#ebf0fa') { lr = 255; lg = 145; lb = 55; lBoost = 0.6; }
+    if (useLit) {
+      for (const l of state.lights) {
+        if (!l.enabled) continue;
+        const d = Math.hypot((p.x - l.x) * SCENE_ASPECT, p.y - l.y, (p.z - l.z) * 0.9);
+        const w = Math.max(0, 1.0 - d / Math.max(0.15, l.radius * 1.35));
+        if (w > 0.01) {
+          const n = parseInt(l.color.slice(1), 16);
+          const cr = (n >> 16) & 255, cg = (n >> 8) & 255, cb = n & 255;
+          const k = Math.min(1, w * w * 0.85);
+          lr = lr * (1 - k) + cr * k; lg = lg * (1 - k) + cg * k; lb = lb * (1 - k) + cb * k;
+          lBoost = Math.min(1, lBoost + w * 0.7);
+        }
+      }
+    }
+
+    const r = Math.round(lr), g = Math.round(lg), b = Math.round(lb);
+    if (mode === 'rain') {
+      const len = (14 + p.z * 24) * p.size * szMul;
+      const tilt = (-0.10 + wind * 0.22) * 0.9;
+      ctx.strokeStyle = `rgba(${r},${g},${b},${Math.min(1, (0.16 + p.z * 0.24) * alMul).toFixed(3)})`;
+      ctx.lineWidth = (0.8 + p.z * 0.8) * Math.min(1.8, szMul);
+      ctx.beginPath(); ctx.moveTo(sx, sy); ctx.lineTo(sx + len * tilt, sy + len); ctx.stroke();
+    } else {
+      const isFront = p.z > 0.72;
+      const rad = (mode === 'dust' ? (1.4 + p.z * 3.8) : (mode === 'snow' ? (1.6 + p.z * 5.2) : (1.5 + p.z * 3.5))) * p.size * szMul;
+      const baseAlpha = Math.min(1, (mode === 'dust' ? (0.14 + lBoost * 0.42) : (mode === 'embers' ? (0.45 + 0.35 * Math.sin(t * 5.0 + p.phase)) : (0.28 + p.z * 0.35))) * (isFront ? 0.65 : 1.0) * alMul);
+      const grad = ctx.createRadialGradient(sx, sy, 0, sx, sy, rad);
+      grad.addColorStop(0, `rgba(${r},${g},${b},${baseAlpha.toFixed(3)})`);
+      grad.addColorStop(isFront ? 0.45 : 0.6, `rgba(${r},${g},${b},${(baseAlpha * 0.45).toFixed(3)})`);
+      grad.addColorStop(1, `rgba(${r},${g},${b},0)`);
+      ctx.fillStyle = grad;
+      ctx.beginPath(); ctx.arc(sx, sy, rad, 0, Math.PI * 2); ctx.fill();
+    }
+  }
+  ctx.restore();
+}
+
+let lastOverlayTime = 0;
+function drawOverlay(t = 0) {
   const ctx = overlayCtx;
+  const dt = lastOverlayTime > 0 ? Math.min(0.05, Math.max(0.001, t - lastOverlayTime)) : 0.016;
+  lastOverlayTime = t;
   ctx.clearRect(0, 0, overlayCanvas.width / sceneRect.dpr, overlayCanvas.height / sceneRect.dpr);
+  drawParticles(ctx, sceneRect.x, sceneRect.y, sceneRect.w, sceneRect.h, dt, t);
   if (!state.showGizmos) return;
   for (const l of state.lights) {
     const p = sceneToScreen(l.x, l.y);
@@ -933,8 +1073,9 @@ function drawOverlay() {
 }
 
 function render(ms) {
-  drawFrame(ms * 0.001);
-  drawOverlay();
+  const t = ms * 0.001;
+  drawFrame(t);
+  drawOverlay(t);
   requestAnimationFrame(render);
 }
 
@@ -1025,7 +1166,9 @@ function captureScreen() {
   const sw = Math.floor(sceneRect.w * sceneRect.dpr), sh = Math.floor(sceneRect.h * sceneRect.dpr);
   drawFrame(performance.now() * 0.001); gl.finish();
   const out = document.createElement('canvas'); out.width = sw; out.height = sh;
-  out.getContext('2d').drawImage(glCanvas, sx, sy, sw, sh, 0, 0, sw, sh);
+  const octx = out.getContext('2d');
+  octx.drawImage(glCanvas, sx, sy, sw, sh, 0, 0, sw, sh);
+  drawParticles(octx, 0, 0, sw, sh, 0, performance.now() * 0.001);
   out.toBlob((b) => {
     const a = document.createElement('a'); a.href = URL.createObjectURL(b);
     a.download = `vn_scene_${Date.now()}.png`; a.click();
@@ -1104,6 +1247,10 @@ function syncSpritesUI() {
   $('btn-focus-all').classList.toggle('active', state.activeSpeakerId == null);
   $('sp-focus-clears').checked = state.style.focusClearsDiff ?? true;
   $('sprite-select').value = s.setKey;
+  const hasCustN = customSpriteNormals.has(s.id);
+  $('btn-sp-load-norm').textContent = hasCustN ? '📁 Своя ✓' : '📁 Загрузить';
+  $('btn-sp-load-norm').classList.toggle('active', hasCustN);
+  $('btn-sp-clear-norm').classList.toggle('hidden', !hasCustN);
   $('sp-flipx').checked = !!s.flipX;
   $('sp-x').value = s.x; $('val-sp-x').textContent = s.x.toFixed(2);
   $('sp-y').value = s.y; $('val-sp-y').textContent = s.y.toFixed(2);
@@ -1122,8 +1269,30 @@ $('btn-del-sprite').addEventListener('click', () => {
   if (state.sprites.length <= 1) return;
   if (state.activeSpeakerId === state.selectedSpriteId) state.activeSpeakerId = null;
   spriteFocusMap.delete(state.selectedSpriteId);
+  if (customSpriteNormals.has(state.selectedSpriteId)) {
+    gl.deleteTexture(customSpriteNormals.get(state.selectedSpriteId));
+    customSpriteNormals.delete(state.selectedSpriteId);
+  }
   state.sprites = state.sprites.filter((s) => s.id !== state.selectedSpriteId);
   state.selectedSpriteId = state.sprites[0].id; syncSpritesUI(); scheduleSave();
+});
+$('btn-sp-load-norm').addEventListener('click', () => $('file-sp-norm').click());
+$('file-sp-norm').addEventListener('change', (e) => {
+  const f = e.target.files[0], s = getSelSprite();
+  e.target.value = '';
+  if (!f || !s) return;
+  const url = URL.createObjectURL(f);
+  loadImg(url).then((img) => {
+    URL.revokeObjectURL(url);
+    if (customSpriteNormals.has(s.id)) gl.deleteTexture(customSpriteNormals.get(s.id));
+    customSpriteNormals.set(s.id, createTex(img, true));
+    syncSpritesUI();
+  });
+});
+$('btn-sp-clear-norm').addEventListener('click', () => {
+  const s = getSelSprite(); if (!s) return;
+  if (customSpriteNormals.has(s.id)) { gl.deleteTexture(customSpriteNormals.get(s.id)); customSpriteNormals.delete(s.id); }
+  syncSpritesUI();
 });
 $('btn-sp-speak').addEventListener('click', () => {
   const s = getSelSprite(); if (!s) return;
@@ -1155,6 +1324,14 @@ $('l-diff').addEventListener('input', (e) => { const s = getSelLight(); if (s) {
 $('btn-del-light').addEventListener('click', () => { state.lights = state.lights.filter((l) => l.id !== state.selectedLightId); state.selectedLightId = state.lights[0]?.id ?? null; syncLightsUI(); scheduleSave(); });
 
 $('use-aces').addEventListener('change', (e) => { state.probe.aces = e.target.checked; scheduleSave(); });
+$('lut-mode').addEventListener('change', (e) => { state.probe.lutMode = parseInt(e.target.value, 10) || 0; scheduleSave(); });
+$('pt-mode').addEventListener('change', (e) => {
+  state.probe.particles = e.target.value;
+  $('pt-box').classList.toggle('hidden', state.probe.particles === 'off');
+  scheduleSave();
+});
+$('pt-color').addEventListener('input', (e) => { state.probe.ptColor = e.target.value; scheduleSave(); });
+$('pt-lit').addEventListener('change', (e) => { state.probe.ptLit = e.target.checked; scheduleSave(); });
 function syncMapsUI() {
   $('map-normal-src').value = mapsEnabled.normalSrc;
   $('map-albedo').checked = mapsEnabled.albedo;
@@ -1212,11 +1389,18 @@ bindSlider('probe-str', 'val-probe-str', () => state.probe.strength, (v) => (sta
 bindSlider('probe-dir', 'val-probe-dir', () => state.probe.dir, (v) => (state.probe.dir = v));
 bindSlider('probe-exp', 'val-probe-exp', () => state.probe.exposure, (v) => (state.probe.exposure = v));
 bindSlider('bloom', 'val-bloom', () => state.probe.bloom, (v) => (state.probe.bloom = v));
+bindSlider('lut-str', 'val-lut-str', () => state.probe.lutStr ?? 0.50, (v) => (state.probe.lutStr = v));
+bindSlider('pt-amt', 'val-pt-amt', () => state.probe.ptAmt ?? 0.70, (v) => (state.probe.ptAmt = v));
+bindSlider('pt-size', 'val-pt-size', () => state.probe.ptSize ?? 1.0, (v) => (state.probe.ptSize = v));
+bindSlider('pt-speed', 'val-pt-speed', () => state.probe.ptSpeed ?? 1.0, (v) => (state.probe.ptSpeed = v));
+bindSlider('pt-wind', 'val-pt-wind', () => state.probe.ptWind ?? 0.0, (v) => (state.probe.ptWind = v));
+bindSlider('pt-alpha', 'val-pt-alpha', () => state.probe.ptAlpha ?? 1.0, (v) => (state.probe.ptAlpha = v));
 bindSlider('sp-orig', 'val-sp-orig', () => state.style.origBlend, (v) => (state.style.origBlend = v), (v) => `${Math.round(v * 100)}%`);
 bindSlider('sp-toon', 'val-sp-toon', () => state.style.toon, (v) => (state.style.toon = v));
 bindSlider('sp-rim', 'val-sp-rim', () => state.style.rim, (v) => (state.style.rim = v));
 bindSlider('sp-wrap', 'val-sp-wrap', () => state.style.lightWrap ?? 0.45, (v) => (state.style.lightWrap = v));
 bindSlider('sp-tint', 'val-sp-tint', () => state.style.shadowTint ?? 0.35, (v) => (state.style.shadowTint = v));
+bindSlider('sp-line', 'val-sp-line', () => state.style.lineTint ?? 0.55, (v) => (state.style.lineTint = v));
 bindSlider('sp-spec', 'val-sp-spec', () => state.style.spec, (v) => (state.style.spec = v));
 bindSlider('sp-sss', 'val-sp-sss', () => state.style.sss, (v) => (state.style.sss = v));
 bindSlider('sp-norm', 'val-sp-norm', () => state.style.normalStr, (v) => (state.style.normalStr = v));
@@ -1235,6 +1419,11 @@ function syncAllUI() {
   $('btn-gizmos').classList.toggle('active', state.showGizmos);
   $('btn-drag-sprite').classList.toggle('active', state.dragSpriteMode);
   $('use-aces').checked = !!state.probe.aces;
+  $('lut-mode').value = String(state.probe.lutMode ?? 0);
+  $('pt-mode').value = state.probe.particles || 'off';
+  $('pt-box').classList.toggle('hidden', (state.probe.particles || 'off') === 'off');
+  $('pt-color').value = state.probe.ptColor || '#ebf0fa';
+  $('pt-lit').checked = state.probe.ptLit ?? true;
 }
 
 let uiHidden = false;

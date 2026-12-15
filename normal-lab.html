@@ -19,8 +19,10 @@
         </div>
         <div class="hud-actions">
           <a href="vn.html" class="btn" style="text-decoration:none">← В студию сцены</a>
-          <button id="btn-view-mode" class="btn active" title="Переключить: Живой свет / Карта Normal Map">💡 Живой свет</button>
-          <button id="btn-download" class="btn primary" title="Скачать готовую normal.png в исходном разрешении">💾 Скачать normal.png</button>
+          <button id="btn-send-vn" class="btn" title="Отправить эту Normal Map прямо в VN Studio для теста в комнате">🚀 В сцену</button>
+          <button id="btn-view-mode" class="btn active" title="Переключить: Живой свет / Карта Normal / Карта Depth">💡 Живой свет</button>
+          <button id="btn-download" class="btn primary" title="Скачать готовую normal.png в исходном разрешении">💾 Normal</button>
+          <button id="btn-download-depth" class="btn" title="Скачать готовую depth.png в исходном разрешении">💾 Depth</button>
         </div>
       </div>
 
@@ -105,7 +107,10 @@
         <section class="panel">
           <div class="panel-head">
             <h3>Кисть объёма</h3>
-            <button id="btn-sculpt-clear" class="btn small danger">Сбросить</button>
+            <div style="display:flex;gap:4px">
+              <button id="btn-sculpt-undo" class="btn small" title="Отменить штрих (Ctrl+Z)">↶</button>
+              <button id="btn-sculpt-clear" class="btn small danger">Сбросить</button>
+            </div>
           </div>
           <div style="display:flex;gap:4px;flex-wrap:wrap">
             <button class="btn small active" data-tool="light">💡 Лампа</button>
