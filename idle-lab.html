@@ -1,0 +1,156 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>VN Idle Lab — Живая 2.5D Idle-анимация</title>
+  <link rel="stylesheet" href="vn.css" />
+</head>
+<body>
+  <div id="app">
+    <main id="viewport-wrap">
+      <canvas id="gl-canvas"></canvas>
+      <canvas id="overlay-canvas"></canvas>
+
+      <div id="hud-top">
+        <div class="hud-pill">
+          <span class="dot"></span>
+          <span>VN Idle Lab</span>
+        </div>
+        <div class="hud-actions">
+          <a href="vn.html" class="btn" style="text-decoration:none">← В студию сцены</a>
+          <button id="btn-lit" class="btn active" title="Включить живое освещение с вращением Normal Map">💡 Живой свет</button>
+          <button id="btn-show-mask" class="btn" title="Показать цветную маску зон поверх спрайта">👁 Маска: ВЫКЛ</button>
+          <button id="btn-pause" class="btn" title="Пауза / Воспроизвести (Пробел)">⏸ Пауза</button>
+          <button id="btn-dl-mask" class="btn primary" title="Скачать RGB-маску зон для Godot / движка">💾 Скачать mask.png</button>
+        </div>
+      </div>
+
+      <div id="hud-bottom">
+        <div class="hint">
+          <b>ЛКМ</b> — рисовать маску зоны • <b>Двигай мышь</b> — 2.5D поворот взгляда • <b>Ctrl+Z</b> — отмена • <b>Drag &amp; Drop</b> любого PNG
+        </div>
+        <div id="bg-bar">
+          <button class="chip active" data-sp="sprite">Такашима</button>
+          <button class="chip" data-sp="sprite2">Персонаж 2</button>
+        </div>
+      </div>
+
+      <div id="loading-screen">
+        <div class="spinner"></div>
+        <div id="loading-text">Загрузка спрайта...</div>
+      </div>
+
+      <div id="drop-overlay" class="hidden">
+        <div class="drop-box">
+          <h2>Отпустите PNG-спрайт</h2>
+          <p>Авто-маска и 2.5D глубина построятся автоматически</p>
+        </div>
+      </div>
+    </main>
+
+    <aside id="sidebar">
+      <div class="sidebar-header">
+        <h2>Idle Lab</h2>
+        <div style="display:flex;gap:4px">
+          <button id="btn-export-json" class="btn small" title="Экспорт настроек JSON">Экспорт</button>
+          <button id="btn-import-json" class="btn small" title="Импорт настроек JSON">Импорт</button>
+          <input type="file" id="file-import-json" accept=".json" style="display:none" />
+        </div>
+      </div>
+
+      <div class="sidebar-scroll">
+        <!-- Zone Mask Brush -->
+        <section class="panel">
+          <div class="panel-head">
+            <h3>Кисть зон анимации</h3>
+            <div style="display:flex;gap:4px">
+              <button id="btn-undo" class="btn small" title="Отменить (Ctrl+Z)">↶</button>
+              <button id="btn-clear-mask" class="btn small danger">Очистить</button>
+            </div>
+          </div>
+          <div style="display:flex;gap:4px">
+            <button id="btn-auto-mask" class="btn primary" style="flex:1">✨ Авто-маска</button>
+            <button id="btn-load-mask" class="btn" title="Загрузить готовую RGB mask.png">📁 Mask</button>
+            <input type="file" id="file-load-mask" accept="image/*" style="display:none" />
+          </div>
+          <div style="display:flex;gap:4px;flex-wrap:wrap">
+            <button class="btn small active" data-brush="look">👀 Просмотр</button>
+            <button class="btn small" data-brush="chest" style="border-color:#e05263">🔴 Грудь</button>
+            <button class="btn small" data-brush="hair" style="border-color:#4ade80">🟢 Волосы</button>
+            <button class="btn small" data-brush="flow" style="border-color:#f59e0b">🌊 Поток</button>
+            <button class="btn small" data-brush="head" style="border-color:#5b8cff">🔵 Голова</button>
+            <button class="btn small" data-brush="erase">🧽 Стереть</button>
+          </div>
+          <div class="slider-row">
+            <div class="slider-head"><label>Размер кисти</label><span id="val-bsize">42</span></div>
+            <input type="range" id="b-size" min="10" max="130" step="2" value="42" />
+          </div>
+          <div class="slider-row">
+            <div class="slider-head"><label>Сила кисти</label><span id="val-bstr">0.50</span></div>
+            <input type="range" id="b-str" min="0.1" max="1.0" step="0.05" value="0.50" />
+          </div>
+        </section>
+
+        <!-- Idle Parameters -->
+        <section class="panel">
+          <h3>Параметры Idle-анимации</h3>
+          <div class="slider-row">
+            <div class="slider-head"><label>Дыхание груди (🔴)</label><span id="val-breath">0.55</span></div>
+            <input type="range" id="p-breath" min="0" max="1.5" step="0.05" value="0.55" />
+          </div>
+          <div class="slider-row">
+            <div class="slider-head"><label>Ритм дыхания (скорость)</label><span id="val-speed">1.00</span></div>
+            <input type="range" id="p-speed" min="0.3" max="2.5" step="0.05" value="1.00" />
+          </div>
+          <div class="slider-row">
+            <div class="slider-head"><label>Колыхание волос/одежды (🟢)</label><span id="val-hair">0.65</span></div>
+            <input type="range" id="p-hair" min="0" max="1.8" step="0.05" value="0.65" />
+          </div>
+          <div class="slider-row">
+            <div class="slider-head"><label>Наклон головы (🔵)</label><span id="val-head">0.45</span></div>
+            <input type="range" id="p-head" min="0" max="1.5" step="0.05" value="0.45" />
+          </div>
+          <div class="slider-row">
+            <div class="slider-head"><label>Стабилизация головы</label><span id="val-stab">0.65</span></div>
+            <input type="range" id="p-stab" min="0" max="1.0" step="0.05" value="0.65" />
+          </div>
+          <div class="slider-row">
+            <div class="slider-head"><label>Глубокие вздохи (Био-ритм)</label><span id="val-sigh">0.55</span></div>
+            <input type="range" id="p-sigh" min="0" max="1.0" step="0.05" value="0.55" />
+          </div>
+          <div class="slider-row">
+            <div class="slider-head"><label>Саккады взгляда (живой взгляд)</label><span id="val-sacc">0.60</span></div>
+            <input type="range" id="p-sacc" min="0" max="1.0" step="0.05" value="0.60" />
+          </div>
+        </section>
+
+        <!-- 2.5D Depth Head Turn -->
+        <section class="panel">
+          <div class="panel-head">
+            <h3>2.5D Поворот и Свет</h3>
+            <div style="display:flex;gap:4px">
+              <button id="btn-load-depth" class="btn small">📁 Depth</button>
+              <button id="btn-load-norm" class="btn small">📁 Normal</button>
+            </div>
+            <input type="file" id="file-load-depth" accept="image/*" style="display:none" />
+            <input type="file" id="file-load-norm" accept="image/*" style="display:none" />
+          </div>
+          <div class="slider-row">
+            <div class="slider-head"><label>Глубина 2.5D поворота</label><span id="val-depth">0.55</span></div>
+            <input type="range" id="p-depth" min="0" max="1.6" step="0.05" value="0.55" />
+          </div>
+          <div class="slider-row">
+            <div class="slider-head"><label>Инерция волос (Пружина)</label><span id="val-spring">0.80</span></div>
+            <input type="range" id="p-spring" min="0" max="1.6" step="0.05" value="0.80" />
+          </div>
+          <div class="control-row"><label>Следить за курсором мыши</label><input type="checkbox" id="p-mouse" checked /></div>
+          <div class="control-row"><label>Плавное авто-покачивание</label><input type="checkbox" id="p-autosway" checked /></div>
+        </section>
+      </div>
+    </aside>
+  </div>
+
+  <script src="idle-lab.js"></script>
+</body>
+</html>
